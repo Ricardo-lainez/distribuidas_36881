@@ -1,0 +1,47 @@
+name: ruleta-u2
+x-php: &php
+  build: .
+  volumes:
+    - .:/var/www/html
+    - ruleta_vendor:/var/www/html/vendor
+    - ./docker/php.ini:/usr/local/etc/php/conf.d/ruleta.ini:ro
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ruleta
+      POSTGRES_USER: ruleta
+      POSTGRES_PASSWORD: ruleta_local
+    volumes:
+      - ruleta_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ruleta -d ruleta"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  app:
+    <<: *php
+    command: php artisan serve --host=0.0.0.0 --port=8000 --no-reload
+    environment:
+      PHP_CLI_SERVER_WORKERS: 4
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+  reverb:
+    <<: *php
+    command: php artisan reverb:start --host=0.0.0.0 --port=8080
+    ports:
+      - "${REVERB_PUBLIC_PORT:-8080}:8080"
+    depends_on:
+      - app
+  scheduler:
+    <<: *php
+    command: sh docker/scheduler.sh
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  ruleta_db:
+  ruleta_vendor:

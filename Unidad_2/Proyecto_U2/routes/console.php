@@ -1,0 +1,20 @@
+<?php
+
+use App\Models\Ronda;
+use App\Services\RondaService;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Schedule;
+
+Artisan::command('ruleta:resolver', function () {
+    $servicio = new RondaService;
+    Ronda::where('estado', 'apostando')->where('cierra_en', '<=', now())->each(function (Ronda $ronda) use ($servicio) {
+        if ($servicio->resolver($ronda)) {
+            $this->info("Ronda {$ronda->id} resuelta.");
+        }
+    });
+})->purpose('Resolver las rondas vencidas y acreditar los premios una sola vez');
+
+// La transacción de RondaService evita resolver/pagar dos veces, incluso
+// si hay ejecuciones simultáneas. No dependemos de un candado en caché
+// que podría quedar retenido después de detener un contenedor.
+Schedule::command('ruleta:resolver')->everySecond();
