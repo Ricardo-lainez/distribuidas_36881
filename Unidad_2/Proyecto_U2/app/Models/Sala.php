@@ -7,7 +7,12 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Sala extends Model
 {
-    protected $fillable = ['codigo', 'administrador_id', 'capacidad', 'duracion_segundos'];
+    protected $fillable = ['codigo', 'administrador_id', 'capacidad', 'duracion_segundos', 'publica'];
+
+    protected function casts(): array
+    {
+        return ['publica' => 'boolean'];
+    }
 
     public function jugadores(): HasMany
     {

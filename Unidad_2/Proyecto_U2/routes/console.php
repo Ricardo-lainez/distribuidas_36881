@@ -1,12 +1,14 @@
 <?php
 
 use App\Models\Ronda;
+use App\Models\Sala;
 use App\Services\RondaService;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
 
 Artisan::command('ruleta:resolver', function () {
     $servicio = new RondaService;
+    Sala::whereHas('jugadores', fn ($q) => $q->where('activo', true))->each(fn (Sala $sala) => $servicio->limpiarSala($sala));
     Ronda::where('estado', 'apostando')->where('cierra_en', '<=', now())->each(function (Ronda $ronda) use ($servicio) {
         if ($servicio->resolver($ronda)) {
             $this->info("Ronda {$ronda->id} resuelta.");

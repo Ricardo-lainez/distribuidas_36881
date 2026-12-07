@@ -8,6 +8,7 @@ const dinero = (c) => new Intl.NumberFormat('es-EC', {style: 'currency', currenc
 let estado, seleccionado = null, consultando = false, repetir = false, ocupado = false;
 let desfase = 0, giro = 0, rondaMostrada = null, animando = false, animationTimer;
 const vistos = new Set();
+let autoClave = null, autoHasta = 0, autoCancelado = false;
 const wheel = el('ruleta');
 wheel.style.background = `conic-gradient(${config.colores.map((c, i) => `${c.hex} ${i * 36}deg ${(i + 1) * 36}deg`).join(',')})`;
 
@@ -17,13 +18,21 @@ function aviso(mensaje, error = false) {
     el('aviso').hidden = false;
 }
 
-async function peticion(ruta, datos) {
+async function peticion(ruta, datos, reintento = false) {
     const response = await fetch(`${config.base}/${ruta}`, {
         method: datos === undefined ? 'GET' : 'POST',
         headers: {Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content},
         body: datos === undefined ? undefined : JSON.stringify(datos),
         signal: AbortSignal.timeout(10000),
     });
+    if (response.status === 419 && datos !== undefined && !reintento) {
+        const nueva = await fetch('/sesion/csrf', {headers: {Accept: 'application/json'}, cache: 'no-store'});
+        if (nueva.ok) {
+            const sesion = await nueva.json();
+            document.querySelector('meta[name="csrf-token"]').content = sesion.token;
+            return peticion(ruta, datos, true);
+        }
+    }
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
         if (response.status === 419) throw new Error('Tu sesión venció. Recarga la página.');
@@ -82,6 +91,13 @@ function mostrarResultado(ronda, conAnimacion) {
 
 function pintar() {
     const {yo, jugadores, ronda, sala} = estado;
+    el('fuera-sala').hidden = yo.activo;
+    el('motivo-salida').textContent = `${yo.expulsado ? 'El administrador te retiró de la sala.' : 'Ya no ocupas una plaza.'} ${yo.saldo_centavos < 500 ? 'Recarga al menos $5 para poder volver.' : 'Puedes volver a entrar si hay una plaza libre.'}`;
+    el('volver').hidden = false;
+    el('volver').disabled = ocupado || yo.saldo_centavos < 500;
+    el('salir').disabled = !yo.activo || ocupado;
+    el('recargar').disabled = ocupado;
+    el('saldo-ayuda').textContent = yo.saldo_centavos < 500 ? 'Saldo insuficiente. Puedes recargar aquí, incluso si ya saliste o el administrador te retiró.' : 'Esta recarga usa únicamente dinero simulado. Recargar no reserva una plaza.';
     if (ronda?.id !== rondaMostrada) {
         seleccionado = null; animando = false; clearTimeout(animationTimer);
         el('resultado').style.border = '';
@@ -98,26 +114,41 @@ function pintar() {
         info.append(dot, nombre);
         const status = document.createElement('span'); status.className = `player-state ${j.listo && j.conectado ? 'ready' : ''}`;
         status.textContent = !j.conectado ? 'Sin conexión' : !j.puede_apostar ? 'Sin saldo' : ronda?.estado === 'apostando' ? 'En juego' : j.listo ? 'Listo ✓' : 'Esperando';
-        item.append(info, status); return item;
+        const acciones = document.createElement('span'); acciones.className = 'player-actions'; acciones.append(status);
+        if (yo.administrador && yo.activo && j.id !== yo.id) {
+            const quitar = document.createElement('button'); quitar.type = 'button'; quitar.className = 'button subtle'; quitar.textContent = 'Quitar'; quitar.disabled = ocupado;
+            quitar.onclick = () => { if (confirm(`¿Retirar a ${j.nombre}? Sus apuestas confirmadas se conservan.`)) accion(`jugadores/${j.id}/quitar`, {}); };
+            acciones.append(quitar);
+        }
+        item.append(info, acciones); return item;
     }));
     if (seleccionado && ronda?.apuestas.some((a) => a.color === seleccionado)) seleccionado = null;
     pintarColores();
     el('numero-ronda').textContent = ronda ? `Ronda ${ronda.numero}` : 'Esperando jugadores';
     if (!ronda) {
         el('fase').textContent = 'SALA DE ESPERA';
-        el('resultado').textContent = 'Comparte el código. Cuando todos estén listos, el administrador podrá iniciar.';
+        el('resultado').textContent = 'Comparte el código. Desde dos jugadores, el administrador puede iniciar cuando los presentes estén listos.';
     } else if (ronda.estado === 'apostando') {
         el('fase').textContent = 'APUESTAS ABIERTAS';
-        el('resultado').textContent = 'Selecciona tu color antes de que termine el tiempo. Tu apuesta no se puede cambiar.';
+        el('resultado').textContent = 'Reserva colores libres antes del cierre. Puedes cancelar cada apuesta con Rollback mientras quede tiempo.';
         vistos.add(`activa-${ronda.id}`);
     } else if (!vistos.has(`resultado-${ronda.id}`)) {
         vistos.add(`resultado-${ronda.id}`); mostrarResultado(ronda, vistos.has(`activa-${ronda.id}`));
     } else if (!animando) textoResultado(ronda);
-    const apuesta = miApuesta(); el('mi-apuesta').hidden = !apuesta;
-    if (apuesta) {
-        const color = config.colores.find((c) => c.id === apuesta.color);
-        el('mi-apuesta').textContent = `Tu apuesta: ${dinero(apuesta.monto_centavos)} al ${color.nombre}.${ronda.estado === 'resuelta' ? apuesta.premio_centavos ? ` Recibiste ${dinero(apuesta.premio_centavos)}.` : ' No acertaste en esta ronda.' : ' Confirmada.'}`;
-    }
+    const propias = ronda?.apuestas.filter(a => a.jugador_id === yo.id) || [];
+    el('mi-apuesta').hidden = !propias.length;
+    el('mi-apuesta').textContent = `Tus colores: ${propias.length} · Apostado: ${dinero(propias.reduce((s,a)=>s+a.monto_centavos,0))}`;
+    el('reservas').replaceChildren(...(ronda?.apuestas || []).map(a => {
+        const fila = document.createElement('div'); fila.className = 'reservation';
+        const texto = document.createElement('span');
+        texto.textContent = `${config.colores.find(c=>c.id===a.color).nombre}: ${a.nombre} · ${dinero(a.monto_centavos)}${a.premio_centavos ? ' · Premio '+dinero(a.premio_centavos) : ''}`;
+        fila.append(texto);
+        if (a.jugador_id === yo.id && yo.activo && ronda.estado === 'apostando' && restante() > 0) {
+            const cancelar = document.createElement('button'); cancelar.type='button'; cancelar.className='button subtle'; cancelar.textContent='Rollback'; cancelar.dataset.rollback='true'; cancelar.disabled=ocupado;
+            cancelar.onclick=()=>accion(`apuestas/${a.id}/cancelar`,{}); fila.append(cancelar);
+        }
+        return fila;
+    }));
     el('historial').replaceChildren(...estado.historial.map((item) => {
         const color = config.colores.find((c) => c.id === item.color_ganador);
         const span = document.createElement('span'); span.className = 'history-item'; span.title = `Ronda ${item.numero}: ${color.nombre}`;
@@ -134,7 +165,7 @@ function pintarColores() {
         const boton = document.createElement('button'); boton.type = 'button';
         boton.className = `color-option ${seleccionado === color.id ? 'selected' : ''} ${reserva ? 'occupied' : ''}`;
         boton.style.setProperty('--color', color.hex);
-        boton.disabled = ocupado || estado.ronda?.estado !== 'apostando' || restante() <= 0 || !!reserva || !!miApuesta();
+        boton.disabled = ocupado || estado.ronda?.estado !== 'apostando' || restante() <= 0 || !!reserva || !estado.yo.activo;
         boton.title = reserva ? `${color.nombre}: reservado por ${reserva.nombre}` : `${color.nombre}: libre`;
         boton.setAttribute('aria-pressed', String(seleccionado === color.id)); boton.setAttribute('aria-label', boton.title);
         const dot = document.createElement('span'); dot.className = 'dot';
@@ -147,24 +178,27 @@ function pintarColores() {
 
 function pintarAcciones() {
     if (!estado) return;
+    el('recargar').disabled = ocupado;
+    el('volver').disabled = ocupado || estado.yo.saldo_centavos < 500;
     const activa = estado.ronda?.estado === 'apostando';
-    el('listo').disabled = ocupado || activa || animando || estado.yo.saldo_centavos < 500;
+    el('listo').disabled = ocupado || activa || animando || !estado.yo.activo || estado.yo.saldo_centavos < 500;
     el('listo').textContent = estado.yo.listo ? 'Listo ✓ · Cancelar' : 'Estoy listo';
-    el('admin-panel').hidden = !estado.yo.administrador;
-    const todos = estado.jugadores.length === estado.sala.capacidad && estado.jugadores.every((j) => j.listo && j.conectado && j.puede_apostar);
+    el('admin-panel').hidden = !estado.yo.administrador || !estado.yo.activo;
+    const todos = estado.jugadores.length >= 2 && estado.jugadores.every((j) => j.listo && j.conectado && j.puede_apostar);
     el('iniciar').disabled = ocupado || activa || animando || !todos;
     el('iniciar').textContent = estado.ronda ? 'Iniciar siguiente ronda' : 'Iniciar primera ronda';
-    el('admin-ayuda').textContent = activa ? 'La ronda se cierra automáticamente al vencer el tiempo.' : todos ? 'Todos están listos. Puedes iniciar.' : 'Espera a que la sala esté completa y todos estén conectados, con saldo y listos.';
-    const permite = activa && restante() > 0 && !miApuesta();
+    el('admin-ayuda').textContent = activa ? 'La ronda se cierra automáticamente al vencer el tiempo.' : todos ? 'Todos están listos. Puedes iniciar.' : 'Mínimo dos jugadores; todos los presentes deben estar conectados, con saldo y listos.';
+    const permite = activa && restante() > 0 && estado.yo.activo && estado.yo.saldo_centavos >= 500;
     el('apuesta-monto').disabled = !permite || ocupado;
     el('apuesta-monto').max = (estado.yo.saldo_centavos / 100).toFixed(2);
     el('maximo').disabled = !permite || ocupado;
     el('apostar').disabled = !permite || !seleccionado || ocupado;
-    el('apostar').textContent = ocupado ? 'Procesando…' : miApuesta() && activa ? 'Apuesta confirmada ✓' : !activa ? 'Esperando inicio de ronda' : restante() <= 0 ? 'Apuestas cerradas' : seleccionado ? `Apostar al ${config.colores.find((c) => c.id === seleccionado).nombre}` : 'Selecciona un color';
+    el('apostar').textContent = ocupado ? 'Procesando…' : !activa ? 'Esperando inicio de ronda' : restante() <= 0 ? 'Apuestas cerradas' : seleccionado ? `Apostar al ${config.colores.find((c) => c.id === seleccionado).nombre}` : 'Selecciona un color';
 }
 
 function reloj() {
     if (!estado) return;
+    autoListo();
     const ronda = estado.ronda;
     if (!ronda || ronda.estado !== 'apostando') {
         el('temporizador').textContent = ronda ? '✓' : '—';
@@ -174,8 +208,18 @@ function reloj() {
     el('temporizador').textContent = `${String(Math.floor(segundos / 60)).padStart(2, '0')}:${String(segundos % 60).padStart(2, '0')}`;
     el('tiempo-texto').textContent = segundos > 0 ? 'Tiempo disponible para apostar' : 'Apuestas cerradas. Esperando el resultado del servidor…';
     if (!segundos) {
-        pintarAcciones(); el('colores').querySelectorAll('button').forEach((b) => { b.disabled = true; });
+        pintarAcciones(); el('colores').querySelectorAll('button').forEach((b) => { b.disabled = true; }); document.querySelectorAll('[data-rollback]').forEach(b => { b.disabled = true; });
     }
+}
+
+function autoListo() {
+    if (!estado || estado.ronda?.estado === 'apostando' || animando || !estado.yo.activo || estado.yo.saldo_centavos < 500) return;
+    const clave = `${estado.yo.id}-${estado.ronda?.id || 0}`;
+    if (clave !== autoClave) { autoClave=clave; autoCancelado=sessionStorage.getItem('ruleta-auto-'+clave)==='cancelado'; autoHasta=Date.now()+7000; }
+    if (estado.yo.listo || autoCancelado || ocupado) return;
+    const segundos = Math.max(0, Math.ceil((autoHasta-Date.now())/1000));
+    el('listo').textContent=`Auto listo en ${segundos} s · Cancelar`;
+    if (!segundos) { autoCancelado=true; accion('listo',{listo:true}); }
 }
 
 async function accion(ruta, datos) {
@@ -185,7 +229,13 @@ async function accion(ruta, datos) {
     catch (error) { aviso(error.name === 'TimeoutError' || error.name === 'TypeError' ? 'Conexión interrumpida. Actualizaremos el estado para comprobar si se guardó tu operación.' : error.message, true); }
     finally { ocupado = false; await actualizar(); pintarAcciones(); pintarColores(); }
 }
-el('listo').onclick = () => accion('listo', {listo: !estado.yo.listo});
+el('listo').onclick = () => {
+    if (!estado.yo.listo && !autoCancelado) { autoCancelado=true; sessionStorage.setItem('ruleta-auto-'+autoClave,'cancelado'); pintarAcciones(); return; }
+    autoCancelado=true; sessionStorage.setItem('ruleta-auto-'+autoClave,'cancelado'); accion('listo', {listo: !estado.yo.listo});
+};
+el('volver').onclick = () => { autoClave=null; accion('volver', {}); };
+el('salir').onclick = () => { if (confirm('¿Salir de la sala? Tus apuestas confirmadas siguen participando.')) accion('salir', {}); };
+el('recarga-form').onsubmit = event => { event.preventDefault(); accion('recargar', {monto:el('recarga-monto').value}); };
 el('iniciar').onclick = () => accion('iniciar', {});
 el('maximo').onclick = () => { el('apuesta-monto').value = (estado.yo.saldo_centavos / 100).toFixed(2); };
 el('apuesta-form').onsubmit = (event) => {
@@ -206,5 +256,5 @@ echo.connector.pusher.connection.bind('state_change', ({current}) => {
 });
 actualizar();
 // Presencia y recuperación de eventos perdidos al desconectarse.
-setInterval(actualizar, 8000); setInterval(reloj, 200);
+setInterval(actualizar, 5000); setInterval(reloj, 200);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) actualizar(); });

@@ -20,6 +20,8 @@ class ApuestaService
             $ronda = Ronda::whereKey($rondaId)->where('sala_id', $jugador->sala_id)->lockForUpdate()->first();
             $actual = Jugador::whereKey($jugador->id)->lockForUpdate()->firstOrFail();
 
+            abort_unless($actual->activo && ! $actual->expulsado, 403, 'Debes volver a entrar a la sala.');
+
             if (! $ronda || $ronda->estado !== 'apostando' || now()->gte($ronda->cierra_en)) {
                 throw ValidationException::withMessages(['apuesta' => 'El tiempo de apuestas terminó o la ronda no es válida.']);
             }
@@ -28,9 +30,6 @@ class ApuestaService
             }
             if ($centavos < config('ruleta.minimo_centavos') || $centavos > $actual->saldo_centavos) {
                 throw ValidationException::withMessages(['monto' => 'La apuesta mínima es $5 y no puede superar tu saldo.']);
-            }
-            if ($ronda->apuestas()->where('jugador_id', $actual->id)->exists()) {
-                throw ValidationException::withMessages(['apuesta' => 'Ya apostaste en esta ronda.']);
             }
             if ($ronda->apuestas()->where('color', $color)->exists()) {
                 throw ValidationException::withMessages(['color' => 'Ese color ya fue reservado por otro jugador.']);
@@ -48,5 +47,36 @@ class ApuestaService
         SalaActualizada::notificar(Sala::findOrFail($jugador->sala_id)->codigo);
 
         return $apuesta;
+    }
+
+    public function cancelar(Jugador $jugador, int $apuestaId): void
+    {
+        DB::transaction(function () use ($jugador, $apuestaId) {
+            Sala::whereKey($jugador->sala_id)->lockForUpdate()->firstOrFail();
+            $apuesta = Apuesta::whereKey($apuestaId)->where('jugador_id', $jugador->id)->firstOrFail();
+            $ronda = Ronda::whereKey($apuesta->ronda_id)->where('sala_id', $jugador->sala_id)->lockForUpdate()->firstOrFail();
+            if ($ronda->estado !== 'apostando' || now()->gte($ronda->cierra_en)) {
+                throw ValidationException::withMessages(['apuesta' => 'Solo puedes cancelar antes del cierre de apuestas.']);
+            }
+            $actual = Jugador::whereKey($jugador->id)->lockForUpdate()->firstOrFail();
+            abort_unless($actual->activo && ! $actual->expulsado, 403);
+            $actual->increment('saldo_centavos', $apuesta->monto_centavos);
+            $apuesta->delete();
+        }, 3);
+        SalaActualizada::notificar(Sala::findOrFail($jugador->sala_id)->codigo);
+    }
+
+    public function recargar(Jugador $jugador, int $centavos): void
+    {
+        DB::transaction(function () use ($jugador, $centavos) {
+            Sala::whereKey($jugador->sala_id)->lockForUpdate()->firstOrFail();
+            $actual = Jugador::whereKey($jugador->id)->lockForUpdate()->firstOrFail();
+            // Recargar no ocupa una plaza ni permite apostar: el reingreso se valida aparte.
+            if ($centavos < 500 || $actual->saldo_centavos + $centavos > config('ruleta.saldo_maximo_centavos')) {
+                throw ValidationException::withMessages(['monto' => 'Recarga desde $5 sin superar $1.000.000 de saldo simulado.']);
+            }
+            $actual->increment('saldo_centavos', $centavos);
+        }, 3);
+        SalaActualizada::notificar(Sala::findOrFail($jugador->sala_id)->codigo);
     }
 }

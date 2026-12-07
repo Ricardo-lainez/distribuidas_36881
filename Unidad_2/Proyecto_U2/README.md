@@ -1,147 +1,118 @@
-# Ruleta Club — Proyecto de Aplicaciones Distribuidas
+# Ruleta Club — Aplicaciones Distribuidas
 
-Aplicación académica en PHP 8.4 y Laravel 12. Usa PostgreSQL, Laravel Reverb, eventos, WebSockets y Laravel Scheduler, siguiendo la estructura de las prácticas de subastas. El saldo es **simulado**. No procesa pagos, depósitos ni retiros reales.
+Proyecto académico en PHP 8.4 y Laravel 12, con PostgreSQL, Reverb, Echo y Scheduler. Los dólares representan saldo simulado: no hay pagos ni retiros reales.
 
-## Reglas implementadas
+## Iniciar o actualizar
 
-- Diez colores, todos con la misma probabilidad: 10 %.
-- Saldo inicial por jugador entre $5 y $1.000.000, con dos decimales.
-- Una apuesta por jugador en cada ronda. Apuesta mínima de $5, hasta su saldo disponible.
-- Un color solo admite un jugador por ronda. Los colores se liberan en la siguiente.
-- Sin cobro adicional por giro. Una apuesta confirmada no se cambia ni cancela.
-- Sala de 2 a 10 personas; por defecto cuatro. El creador es administrador y también juega.
-- Todos deben estar presentes y marcar «Estoy listo». El administrador inicia el temporizador de 15, 30, 45 o 60 segundos.
-- Al terminar el plazo, el servidor rechaza nuevas apuestas y Scheduler resuelve la ronda.
-- Puede haber un ganador o ninguno, porque también pueden salir colores que no fueron elegidos.
-- **Decisión de implementación pendiente de validación del grupo:** al acertar se acredita 10× la apuesta en total (incluye devolver lo apostado). Ejemplo: saldo $100, apuesta $5 → saldo $95; si acierta, recibe $50 y queda con $145. Si pierde, conserva $95. Se configura en `config/ruleta.php`.
-- Al finalizar, todos vuelven a marcarse listos y el administrador inicia la siguiente ronda.
-
-## Iniciar en Windows
-
-Necesitas Docker Desktop abierto y usando contenedores Linux. No hace falta instalar PHP o PostgreSQL en Windows. La primera instalación requiere Internet.
-
-Desde PowerShell, en esta carpeta:
+Con Docker Desktop abierto, en PowerShell dentro del proyecto:
 
 ```powershell
 .\iniciar.ps1
 ```
 
-Si tu política local impide ejecutar scripts, puedes ejecutar estos pasos manualmente:
+El script instala dependencias, aplica las migraciones pendientes y levanta los contenedores. La actualización conserva los jugadores, saldos y apuestas existentes. Abre **http://localhost:8000** y recarga las pestañas antiguas con Ctrl+F5 para obtener la interfaz nueva.
+
+Si ya tienes el entorno instalado y solo quieres aplicar los cambios manualmente:
 
 ```powershell
-Copy-Item .env.example .env # Solo la primera vez, si no existe .env
-docker compose build app
-docker compose run --rm --no-deps app composer install --no-interaction
-docker compose run --rm --no-deps app php artisan key:generate # Solo la primera vez
 docker compose run --rm app php artisan migrate --force
-docker compose up -d --build
+docker compose up -d
+docker compose restart scheduler reverb
 ```
 
-Abre **http://localhost:8000**. Las siguientes veces basta con `docker compose up -d`. Para detenerlo conservando los datos: `docker compose stop`. PostgreSQL conserva los datos en un volumen de Docker; no uses opciones para borrar volúmenes si quieres mantener las partidas.
+Para detenerlo conservando los datos: `docker compose stop`. No borres los volúmenes si quieres conservar la información. El volumen `ruleta_db` guarda PostgreSQL y `ruleta_vendor` mantiene las dependencias PHP fuera del montaje lento de Windows/OneDrive.
 
-Las dependencias PHP se instalan en un volumen `ruleta_vendor` compartido por los contenedores. Esto evita la demora de leer miles de archivos de Laravel desde una carpeta de Windows/OneDrive. El código del proyecto permanece editable en esta carpeta.
+## Reglas actuales
 
-## Jugar en las cuatro laptops por LAN
+- Hay diez colores equiprobables: 10 % cada uno.
+- Cada sala admite un máximo de 2 a 10 jugadores. Se puede iniciar desde **dos**, sin completar el máximo.
+- El administrador inicia las rondas cuando todos los participantes presentes están conectados, listos y con al menos $5.
+- El botón de listo activa una cuenta de **7 segundos** al entrar y después de cada ronda. Si no haces nada, te marca listo. Pulsarlo durante la cuenta cancela el auto check de esa ronda; después puedes marcarte listo manualmente. La cancelación se conserva al recargar la misma pestaña.
+- Cada jugador puede reservar **varios colores libres**, con un monto diferente por color. Cada color sigue teniendo un único dueño por ronda.
+- Cada apuesta cuesta al menos $5 y no puede superar el saldo disponible. No hay cobro adicional por giro.
+- En la lista de apuestas se muestra el dueño y monto de cada color. Cada apuesta propia tiene un botón **Rollback**: cancela esa apuesta, devuelve exactamente su monto y libera el color. Solo funciona antes del cierre; no deshace rondas ya resueltas.
+- Los plazos los valida el servidor. Scheduler resuelve las rondas vencidas y selecciona un solo color.
+- El ganador recibe 10× el monto apostado al color ganador, incluida su devolución. Las otras apuestas pierden, incluso si son del mismo jugador. Si nadie eligió el color, no hay premio.
+- Al quedarse con menos de $5, el jugador puede **recargar saldo simulado o salir**. El grupo no puede iniciar otra ronda mientras ese participante siga dentro sin saldo suficiente.
+- La recarga mínima es $5 y no puede dejar el saldo por encima de $1.000.000. Los premios mantienen la regla del multiplicador configurado.
 
-1. Conecta todas al mismo router por Wi-Fi o cable. Debe permitir comunicación entre clientes; evita redes de invitados con aislamiento.
-2. Ejecuta el proyecto en una sola laptop. Los cuatro pueden jugar, incluido el equipo servidor.
-3. En el servidor ejecuta `ipconfig` y busca la IPv4 del adaptador Wi-Fi/Ethernet, por ejemplo `192.168.1.10`.
-4. En los cuatro navegadores abre `http://192.168.1.10:8000`, usando la IP real. Usa la misma dirección durante toda la partida para conservar la sesión.
-5. Si Windows lo solicita, permite los puertos TCP 8000 y 8080 en la red privada del servidor. Mantén activo el firewall; no hay que abrir puertos en Internet ni configurar el router para acceso externo.
-6. Una persona crea la sala para cuatro jugadores y comparte su código. Los demás seleccionan «Unirme a una sala» e ingresan el código.
-7. Todos marcan «Estoy listo». El administrador inicia. El indicador debe mostrar «En tiempo real».
+## Salas públicas, privadas y recientes
 
-Los clientes solo necesitan navegador. No copies la base de datos a cada laptop: todos deben usar el mismo servidor. `localhost` significa la propia laptop; `db` y `reverb` son nombres internos de Docker y no son direcciones para los navegadores.
+Al crear, selecciona la visibilidad. Las privadas no aparecen en el directorio público. Ambas conservan un código para unirse.
 
-La aplicación ya incluye el JavaScript compilado en `public/js/sala.js`. No utiliza CDN, fuentes remotas ni imágenes remotas: después de instalar las dependencias y construir las imágenes puede jugarse sin Internet en la LAN.
+La sección **Salas públicas** muestra salas sin ronda activa y con plazas libres. El botón **Unirme** abre el formulario y completa el código; el jugador indica su nombre y saldo. Se permite entrar por código también cuando hay una ronda activa, sujeto al espacio disponible.
 
-Si los puertos están ocupados, cambia `APP_PORT` y/o `REVERB_PUBLIC_PORT` en `.env` y vuelve a ejecutar `docker compose up -d --force-recreate`. Usa el nuevo puerto web en las direcciones. Al cambiar configuración PHP ejecuta `docker compose exec app php artisan config:clear`; reinicia `reverb` y `scheduler` si cambias reglas.
+**Mis salas recientes** muestra las salas asociadas a esta sesión de navegador, incluidas las privadas propias. Cambiar de sala no borra su identidad ni su saldo anterior. Al regresar a una sala conocida se recupera el mismo jugador, sin crear un saldo inicial nuevo. Usa **Salir de la sala** para liberar inmediatamente tu plaza; cerrar la pestaña utiliza el retiro por inactividad.
 
-## Arquitectura y responsabilidad única
+## Desconexión, reingreso y administración
 
-```text
-Navegadores (4 laptops)
-   | HTTP: entrar, consultar estado, apostar
-   v
-Laravel / controladores ----> PostgreSQL (estado persistente)
-   | dos servicios
-   | eventos después de confirmar los cambios
-   v
-Reverb ---- WebSocket ----> navegadores de la sala
+El navegador actualiza presencia cada cinco segundos. Tras **25 segundos sin actualización** se considera Sin conexión; si transcurren **30 segundos adicionales**, se libera la plaza (55 segundos desde la última actualización). Scheduler hace la limpieza incluso si ningún navegador está consultando. El plazo se comprueba también al consultar, entrar e iniciar.
 
-Scheduler ----> RondaService ----> cierre, resultado y premios
-```
+El jugador permanece guardado como inactivo: no se borran su saldo ni sus apuestas. Al volver con la misma sesión, aparece **Volver a entrar**. Si la sala está llena se rechaza el reingreso sin modificar su saldo. Para volver debe tener al menos $5 y una plaza libre. Puede recargar desde la pantalla de sala aun estando fuera; vuelve con su identidad y saldo anterior. Las apuestas confirmadas siguen participando aunque su dueño salga o se desconecte.
 
-Hay exactamente **dos clases en `app/Services`**:
+El administrador tiene un botón **Quitar** para cada otro jugador. El retiro libera la plaza, pero no es un bloqueo permanente: el jugador puede volver si tiene al menos $5 y hay espacio. Si no tiene saldo, puede recargar mientras está fuera; recargar no reserva una plaza. No permite cancelar apuestas ajenas ni alterar resultados. Si el administrador sale o es retirado por inactividad, el rol pasa al primer jugador activo; cuando la sala queda vacía no hay administrador hasta que alguien vuelva a entrar.
 
-| Clase | Responsabilidad |
-|---|---|
-| `ApuestaService` | Aceptar una apuesta válida y registrar su descuento. |
-| `RondaService` | Gestionar el ciclo de una ronda: apertura, cierre, resultado y liquidación. |
+## Página expirada (419)
 
-Se aplica responsabilidad única: los controladores atienden HTTP; las vistas presentan; los modelos acceden a los datos; los servicios contienen reglas de apuestas y rondas. No se agregan microservicios, repositorios, interfaces propias ni otros patrones SOLID como parte del alcance. Los cuatro contenedores son procesos de infraestructura, no cuatro servicios de negocio.
+Los formularios de entrada actualizan su token CSRF antes de enviarse. Las acciones del juego, ante un 419, obtienen el token vigente y reintentan una sola vez. El 419 se rechaza antes de ejecutar la operación, por lo que este reintento no duplica descuentos o recargas. No se reintentan automáticamente errores de red cuya operación pudiera haberse guardado.
 
-`SalaActualizada` avisa que hubo un cambio. Cada navegador consulta el estado autorizado de su sala; no se transmiten saldos por el canal público. Echo mantiene la conexión con Reverb. Una consulta cada ocho segundos también actualiza presencia y recupera eventos perdidos. La presencia es aproximada: se considera desconectado después de 25 segundos sin actualizar.
+Un formulario HTML vencido redirige a la bienvenida con un aviso y sus datos recuperables, en lugar de dejar una página de error genérica. La protección CSRF sigue activa. Una sesión realmente perdida por borrar cookies o cambiar de dirección/IP no permite recuperar identidad por nombre: vuelve a ingresar desde la bienvenida. Mantén la misma dirección durante la partida; no alternes `localhost` y la IP de la laptop.
 
-## Consistencia y tiempo
+## Jugar por LAN
 
-- Los montos se guardan como centavos enteros, evitando errores de redondeo monetario.
-- Registrar apuesta y descontar saldo ocurre dentro de una transacción.
-- Todos los cambios de apuestas/rondas bloquean primero la fila de la sala con `lockForUpdate`, luego la ronda y los jugadores implicados. PostgreSQL serializa las operaciones de la misma sala.
-- Restricciones únicas de base de datos protegen `(ronda, color)` y `(ronda, jugador)`.
-- El plazo lo valida el servidor dentro de la transacción. No se confía en el contador del navegador.
-- `random_int` selecciona uno de los diez colores. La animación representa el resultado del servidor.
-- Cerrar, acreditar el premio y marcar la ronda resuelta es una sola transacción. Repetir el comando no paga otra vez.
-- Los eventos se envían después de confirmar los cambios. Si Reverb falla, se conserva la operación; el navegador recupera el estado por HTTP.
-- El navegador consulta la hora del servidor para ajustar su contador. La latencia puede producir pequeñas diferencias visuales, pero no modifica el plazo de aceptación.
+1. Conecta las laptops al mismo router, sin aislamiento entre clientes.
+2. Ejecuta el proyecto en una laptop; los clientes solo necesitan navegador.
+3. En el servidor usa `ipconfig` y busca la IPv4 del adaptador Wi-Fi/Ethernet.
+4. En los navegadores abre, por ejemplo, `http://192.168.100.101:8000`, usando la IP real del servidor. El puerto lleva **dos puntos**, no una barra.
+5. Permite TCP 8000 y 8080 en la red privada del firewall del servidor si fuera necesario, manteniendo el firewall activo.
+6. Crea una sala pública o privada y comparte el código o utiliza el directorio público.
+7. Espera el auto check o marca listo manualmente; el administrador inicia desde dos jugadores.
+
+Las bibliotecas están compiladas localmente en `public/js/sala.js`. Después de instalar dependencias e imágenes puede jugarse por LAN sin Internet. Si cambias puertos, ajusta `APP_PORT` y `REVERB_PUBLIC_PORT` en `.env`, recrea los contenedores y utiliza el nuevo puerto web.
+
+## Código y consistencia
+
+Se conservan exactamente dos clases en `app/Services`:
+
+- **ApuestaService**: registrar apuestas, cancelar y devolver montos antes del cierre, y recargar saldo simulado.
+- **RondaService**: iniciar y resolver rondas, y coordinar las plazas y el administrador de la partida.
+
+Los controladores reciben HTTP; las vistas y JavaScript presentan las acciones; los modelos representan datos. Las transacciones bloquean primero la sala y luego los registros afectados para serializar apuestas, rollbacks, salidas y resoluciones. La restricción única `(ronda_id, color)` sigue activa; se retiró `(ronda_id, jugador_id)` para aceptar varios colores por persona.
+
+Los saldos son centavos enteros. Resolver y pagar es una transacción: repetir el comando no vuelve a pagar. Cancelar una apuesta la elimina y la segunda cancelación no vuelve a devolver dinero. El historial de jugadores y apuestas confirmadas no se borra al liberar una plaza.
+
+El evento `SalaActualizada` notifica por Reverb después de confirmar los cambios. Los clientes consultan el estado autorizado, sin difundir saldos privados por el canal público. Las consultas periódicas también recuperan eventos perdidos. Si Reverb cae se conservan las operaciones; si Scheduler cae se rechazan apuestas vencidas y las rondas quedan pendientes hasta recuperarlo.
 
 ## Desarrollo y pruebas
-
-Para cambiar el JavaScript:
 
 ```powershell
 npm.cmd ci
 npm.cmd run build
+docker compose exec app php artisan test
+docker compose exec app vendor/bin/pint --test
 ```
 
-Para ejecutar las pruebas del proyecto en una base SQLite temporal (no modifican las partidas de PostgreSQL):
+Las pruebas normales usan SQLite temporal. Para probar con PostgreSQL utiliza una base separada, nunca la de partidas:
 
 ```powershell
-docker compose exec app php artisan test
+# Crear solo una vez, si aún no existe:
+docker compose exec db psql -U ruleta -d ruleta -c "CREATE DATABASE ruleta_pruebas;"
+docker compose exec -e DB_CONNECTION=pgsql -e DB_DATABASE=ruleta_pruebas app php artisan test
 ```
 
-Las pruebas cubren ingreso, saldo exacto, capacidad, nombres, autorización, presencia, mínimo, saldo insuficiente, color ocupado, apuesta repetida, vencimiento, resolución sin apuestas, premio y pago único.
-
-Verificación realizada: 16 pruebas y 61 aserciones aprobadas tanto con SQLite como con una base PostgreSQL separada de las partidas. Se comprobó además una partida en cuatro contextos de navegador independientes: dos apuestas simultáneas por el mismo color producen una aceptación y un rechazo; los cuatro reciben el mismo resultado por WebSocket, conservan su sesión al recargar y ven los colores liberados en la siguiente ronda. Se revisó el diseño a 1440 px y 390 px sin errores de JavaScript ni desbordamiento horizontal. La conexión física desde las otras laptops debe verificarse en la LAN elegida.
+Se comprueban saldos, apuestas múltiples, exclusividad de color, rollback propio y vencido, pagos únicos, mínimo de participantes, limpieza de inactivos, recuperación de plazas, capacidad, permisos, recargas, privacidad del directorio y salas recientes. También se verificó en navegadores el auto check cancelable, la recuperación de un CSRF vencido, las reservas con distintos montos, el reingreso, la expulsión y el diseño móvil.
 
 Comandos útiles:
 
 ```powershell
 docker compose ps
-docker compose logs reverb --tail 20
 docker compose logs scheduler --tail 20
-docker compose exec app php artisan schedule:list
+docker compose logs reverb --tail 20
 docker compose exec app php artisan ruleta:resolver
 ```
 
-`ruleta:resolver` solo resuelve rondas vencidas; no sirve para forzar un giro anticipado.
+## Límites del prototipo
 
-El contenedor scheduler ejecuta una primera planificación inmediatamente y continúa con `schedule:work`. La protección contra pagos repetidos reside en la transacción de PostgreSQL, por lo que reiniciar el contenedor no deja un bloqueo de caché que impida cerrar las rondas.
+La identidad depende de la sesión del navegador, sin cuentas ni contraseñas. Cada jugador debe usar un navegador/perfil independiente. Las salas recientes y la recuperación de identidad requieren conservar la sesión. No hay identificación personal para impedir que alguien con una sesión totalmente nueva utilice otro nombre.
 
-## Límites de esta versión académica
-
-- La identidad se conserva en la sesión del navegador. No hay cuentas con contraseña. Cada jugador debe usar su propia laptop, perfil o contexto de navegador; varias pestañas del mismo perfil comparten identidad.
-- Puedes volver a una sala con «Volver a mi sala» mientras conserves esa sesión. Borrar cookies o cambiar de navegador no recupera al jugador por su nombre.
-- El ingreso se cierra cuando comienza la primera ronda. No hay sustitución de participantes ni transferencia de administrador. Si se pierde una sesión definitivamente, creen una nueva sala.
-- Si alguien se desconecta durante una ronda, su apuesta se conserva y puede ganar. Para iniciar la siguiente todos deben estar presentes. Una desconexión del administrador requiere su regreso.
-- Si un jugador se queda con menos de $5, no se puede iniciar otra ronda con ese grupo. Pueden crear una sala nueva con otro saldo simulado.
-- Un reinicio conserva apuestas y saldos en PostgreSQL. Scheduler resolverá las rondas vencidas al volver a funcionar. El servidor no está replicado: una caída de esa laptop interrumpe temporalmente el juego.
-- El multiplicador es una regla de una simulación con banca virtual ilimitada. No se modela un fondo real de premios.
-- La configuración de HTTP, origen WebSocket y credenciales locales está pensada para la demostración en LAN.
-
-## Fuentes técnicas
-
-- [Laravel: broadcasting](https://laravel.com/framework/docs/12.x/broadcasting)
-- [Laravel Reverb](https://laravel.com/framework/docs/12.x/reverb)
-- [Laravel Scheduler](https://laravel.com/framework/docs/12.x/scheduling)
-- [Redes de Docker Compose](https://docs.docker.com/compose/how-tos/networking/)
+La cuenta de auto check se ejecuta en el navegador: una pestaña suspendida puede retrasarla. El cierre y los montos siempre se validan en el servidor. La instalación tiene un único servidor físico; si se apaga, el juego se interrumpe hasta recuperarlo. La banca y las recargas son simuladas.

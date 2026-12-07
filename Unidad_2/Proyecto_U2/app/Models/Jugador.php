@@ -8,10 +8,10 @@ class Jugador extends Model
 {
     protected $table = 'jugadores';
 
-    protected $fillable = ['sala_id', 'nombre', 'saldo_centavos', 'listo', 'ultima_conexion'];
+    protected $fillable = ['sala_id', 'nombre', 'saldo_centavos', 'listo', 'ultima_conexion', 'activo', 'expulsado'];
 
     protected function casts(): array
     {
-        return ['saldo_centavos' => 'integer', 'listo' => 'boolean', 'ultima_conexion' => 'datetime'];
+        return ['saldo_centavos' => 'integer', 'listo' => 'boolean', 'ultima_conexion' => 'datetime', 'activo' => 'boolean', 'expulsado' => 'boolean'];
     }
 }

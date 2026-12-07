@@ -13,24 +13,25 @@ class RondaService
 {
     public function iniciar(Sala $sala, Jugador $administrador): Ronda
     {
+        $this->limpiarSala($sala);
         $ronda = DB::transaction(function () use ($sala, $administrador) {
             $actual = Sala::whereKey($sala->id)->lockForUpdate()->firstOrFail();
-            if ($actual->administrador_id !== $administrador->id || $administrador->sala_id !== $actual->id) {
+            if ($actual->administrador_id !== $administrador->id || $administrador->sala_id !== $actual->id || ! $administrador->fresh()->activo) {
                 abort(403, 'Solo el administrador puede iniciar una ronda.');
             }
             if ($actual->rondas()->where('estado', 'apostando')->exists()) {
                 throw ValidationException::withMessages(['sala' => 'Ya existe una ronda en curso.']);
             }
-            $jugadores = $actual->jugadores()->orderBy('id')->lockForUpdate()->get();
-            if ($jugadores->count() !== $actual->capacidad) {
-                throw ValidationException::withMessages(['sala' => 'Espera a que se complete la sala.']);
+            $jugadores = $actual->jugadores()->where('activo', true)->orderBy('id')->lockForUpdate()->get();
+            if ($jugadores->count() < 2) {
+                throw ValidationException::withMessages(['sala' => 'Se necesitan al menos dos jugadores.']);
             }
             foreach ($jugadores as $jugador) {
                 if (! $jugador->listo || $jugador->ultima_conexion->lt(now()->subSeconds(config('ruleta.conexion_segundos')))) {
                     throw ValidationException::withMessages(['sala' => 'Todos deben estar conectados y marcarse como listos.']);
                 }
                 if ($jugador->saldo_centavos < config('ruleta.minimo_centavos')) {
-                    throw ValidationException::withMessages(['sala' => $jugador->nombre.' no tiene saldo para otra ronda. Crea una nueva sala para reiniciar.']);
+                    throw ValidationException::withMessages(['sala' => $jugador->nombre.' debe recargar saldo o salir para continuar.']);
                 }
             }
 
@@ -75,5 +76,62 @@ class RondaService
         }
 
         return $resuelta;
+    }
+
+    // Las plazas se liberan sin borrar jugadores ni sus apuestas históricas.
+    public function limpiarSala(Sala $sala): void
+    {
+        $cambio = DB::transaction(function () use ($sala) {
+            $actual = Sala::whereKey($sala->id)->lockForUpdate()->firstOrFail();
+            $limite = now()->subSeconds(config('ruleta.conexion_segundos') + 30);
+            $cambio = $actual->jugadores()->where('activo', true)->where('ultima_conexion', '<=', $limite)
+                ->update(['activo' => false, 'listo' => false]);
+            $this->reasignarAdministrador($actual);
+
+            return $cambio;
+        }, 3);
+        if ($cambio) {
+            SalaActualizada::notificar($sala->codigo);
+        }
+    }
+
+    public function retirar(Sala $sala, Jugador $jugador, ?Jugador $administrador = null): void
+    {
+        DB::transaction(function () use ($sala, $jugador, $administrador) {
+            $actual = Sala::whereKey($sala->id)->lockForUpdate()->firstOrFail();
+            abort_unless($jugador->sala_id === $actual->id, 403);
+            if ($administrador) {
+                abort_unless($administrador->id === $actual->administrador_id && $administrador->fresh()->activo && $administrador->id !== $jugador->id, 403);
+            }
+            $jugador->update(['activo' => false, 'listo' => false, 'expulsado' => $administrador !== null]);
+            $this->reasignarAdministrador($actual);
+        }, 3);
+        SalaActualizada::notificar($sala->codigo);
+    }
+
+    public function reincorporar(Sala $sala, Jugador $jugador): void
+    {
+        $this->limpiarSala($sala);
+        DB::transaction(function () use ($sala, $jugador) {
+            $actual = Sala::whereKey($sala->id)->lockForUpdate()->firstOrFail();
+            $persona = Jugador::whereKey($jugador->id)->lockForUpdate()->firstOrFail();
+            abort_unless($persona->sala_id === $actual->id, 403);
+            if ($persona->saldo_centavos < config('ruleta.minimo_centavos')) {
+                throw ValidationException::withMessages(['saldo' => 'Necesitas al menos $5 para volver. Recarga tu saldo simulado primero.']);
+            }
+            if (! $persona->activo && $actual->jugadores()->where('activo', true)->count() >= $actual->capacidad) {
+                throw ValidationException::withMessages(['sala' => 'La sala está llena. Tu saldo se conserva; vuelve cuando haya espacio.']);
+            }
+            $persona->update(['activo' => true, 'expulsado' => false, 'listo' => false, 'ultima_conexion' => now()]);
+            $this->reasignarAdministrador($actual);
+        }, 3);
+        SalaActualizada::notificar($sala->codigo);
+    }
+
+    private function reasignarAdministrador(Sala $sala): void
+    {
+        if (! $sala->jugadores()->whereKey($sala->administrador_id)->where('activo', true)->exists()) {
+            $sala->update(['administrador_id' => $sala->jugadores()->where('activo', true)->orderBy('id')->value('id')]);
+        }
     }
 }
