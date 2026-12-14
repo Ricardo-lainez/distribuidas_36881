@@ -65,6 +65,15 @@ return [
             'replace_placeholders' => true,
         ],
 
+        // Bitácora del juego: rondas, apuestas, rollbacks, plazas y reglas rechazadas.
+        'ruleta' => [
+            'driver' => 'daily',
+            'path' => storage_path(env('RULETA_LOG', 'logs/ruleta.log')),
+            'level' => env('LOG_LEVEL', 'debug'),
+            'days' => 14,
+            'replace_placeholders' => true,
+        ],
+
         'daily' => [
             'driver' => 'daily',
             'path' => storage_path('logs/laravel.log'),

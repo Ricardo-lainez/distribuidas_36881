@@ -10,17 +10,63 @@ Con Docker Desktop abierto, en PowerShell dentro del proyecto:
 .\iniciar.ps1
 ```
 
-El script instala dependencias, aplica las migraciones pendientes y levanta los contenedores. La actualización conserva los jugadores, saldos y apuestas existentes. Abre **http://localhost:8000** y recarga las pestañas antiguas con Ctrl+F5 para obtener la interfaz nueva.
+El script instala dependencias, genera `APP_KEY` y `JWT_SECRET` si faltan, aplica las migraciones pendientes, crea las cuentas de demostración y levanta los contenedores. La actualización conserva los jugadores, saldos y apuestas existentes. Abre **http://localhost:8000** y recarga las pestañas antiguas con Ctrl+F5 para obtener la interfaz nueva.
 
 Si ya tienes el entorno instalado y solo quieres aplicar los cambios manualmente:
 
 ```powershell
 docker compose run --rm app php artisan migrate --force
+docker compose run --rm app php artisan db:seed --class=UserSeeder --force
 docker compose up -d
 docker compose restart scheduler reverb
 ```
 
 Para detenerlo conservando los datos: `docker compose stop`. No borres los volúmenes si quieres conservar la información. El volumen `ruleta_db` guarda PostgreSQL y `ruleta_vendor` mantiene las dependencias PHP fuera del montaje lento de Windows/OneDrive.
+
+## Cuentas y autenticación JWT
+
+Cada jugador entra con **su cuenta** (correo y contraseña) o crea una en la pestaña **Crear cuenta**. El nombre de la cuenta es el nombre que se ve en la mesa y es único. Cuentas de demostración creadas por `UserSeeder`, todas con la contraseña `secreto123`:
+
+| Nombre | Correo |
+|---|---|
+| Ana | ana@ruleta.test |
+| Luis | luis@ruleta.test |
+| Beto | beto@ruleta.test |
+| Caro | caro@ruleta.test |
+| Dani | dani@ruleta.test |
+
+Se usa `tymon/jwt-auth` siguiendo la guía de la clase:
+
+- `POST /api/login` y `POST /api/registro` devuelven `{access_token, token_type: "bearer", expires_in, usuario}`. El token es un JWT HS256 firmado con `JWT_SECRET`; su payload lleva `sub` (id del usuario), `exp` y el claim propio `name` (`User::getJWTCustomClaims`).
+- El navegador guarda el token en `localStorage` (`jwt_token`, `jwt_usuario`) y lo envía en cada petición: `Authorization: Bearer <token>`. El servidor no guarda sesión: el guard `api` (driver `jwt`) valida la firma y el vencimiento en cada petición, así cualquier réplica de `app` puede atender a cualquier jugador.
+- Todas las acciones del juego están en `routes/api.php` dentro de `auth:api`. Sin token, o con uno alterado o vencido, responden **401**; el cliente borra el token y vuelve al login, y después regresa a la sala donde estaba.
+- La identidad en la sala sale del token: `jugadores.user_id = auth('api')->id()`. El cliente nunca envía un id de jugador.
+- El token dura `JWT_TTL` minutos (240 por defecto) y la página lo renueva con `POST /api/refresh` antes de que venza. **Cerrar sesión** llama a `POST /api/logout`, que pone el token en la lista negra (guardada en la caché de base de datos, compartida por todas las réplicas).
+- Las páginas `/` y `/salas/{codigo}` son públicas porque solo entregan la interfaz; los datos llegan por la API con el token. El canal de Reverb sigue siendo público porque solo avisa «hubo un cambio» sin datos privados.
+
+Rutas de la API:
+
+| Método | Ruta | Uso |
+|---|---|---|
+| POST | /api/registro, /api/login | Públicas: obtener token |
+| GET | /api/me | Usuario del token |
+| POST | /api/refresh, /api/logout | Renovar o invalidar el token |
+| GET | /api/mis-salas | Salas donde la cuenta tiene un jugador |
+| POST | /api/salas, /api/salas/unirse | Crear o unirse |
+| GET | /api/salas/{codigo}/estado | Estado autorizado |
+| POST | /api/salas/{codigo}/listo, volver, salir, iniciar, recargar | Acciones de sala |
+| POST | /api/salas/{codigo}/apuestas, apuestas/{id}/cancelar | Apostar y rollback |
+| POST | /api/salas/{codigo}/jugadores/{id}/quitar | Expulsar (administrador) |
+
+**Demostración para la defensa** (como en la guía):
+
+1. Sin iniciar sesión, la API rechaza la petición:
+   ```powershell
+   curl.exe -i -X POST -H "Accept: application/json" http://localhost:8000/api/salas/unirse
+   ```
+   Responde `401` con el mensaje «Inicia sesión para continuar…».
+2. Inicia sesión como Ana. En F12 → Application → Local Storage verás `jwt_token` (empieza con `eyJ`). Pega el token en jwt.io: el payload muestra `"name": "Ana"`, `sub` y `exp`. Cambia una letra del token en Local Storage y recarga: el servidor lo rechaza y la página vuelve al login.
+3. Abre otra ventana de incógnito como Luis y únete a la sala con el código: cada acción se ve al instante en la otra ventana (Reverb). Si Ana expulsa a Luis, Luis no puede volver a esa sala aunque inicie sesión desde otro navegador.
 
 ## Reglas actuales
 
@@ -40,23 +86,21 @@ Para detenerlo conservando los datos: `docker compose stop`. No borres los volú
 
 Al crear, selecciona la visibilidad. Las privadas no aparecen en el directorio público. Ambas conservan un código para unirse.
 
-La sección **Salas públicas** muestra salas sin ronda activa y con plazas libres. El botón **Unirme** abre el formulario y completa el código; el jugador indica su nombre y saldo. Se permite entrar por código también cuando hay una ronda activa, sujeto al espacio disponible.
+La sección **Salas públicas** muestra salas con al menos un jugador presente, sin ronda activa y con plazas libres. El botón **Unirme** abre el formulario y completa el código; el jugador indica su saldo (su nombre es el de la cuenta). Se permite entrar por código también cuando hay una ronda activa, sujeto al espacio disponible.
 
-**Mis salas recientes** muestra las salas asociadas a esta sesión de navegador, incluidas las privadas propias. Cambiar de sala no borra su identidad ni su saldo anterior. Al regresar a una sala conocida se recupera el mismo jugador, sin crear un saldo inicial nuevo. Usa **Salir de la sala** para liberar inmediatamente tu plaza; cerrar la pestaña utiliza el retiro por inactividad.
+**Mis salas recientes** (`GET /api/mis-salas`) muestra las salas donde tu cuenta tiene un jugador, incluidas las privadas propias, desde cualquier navegador donde inicies sesión. Cambiar de sala no borra tu identidad ni tu saldo anterior. Al regresar a una sala conocida se recupera el mismo jugador, sin crear un saldo inicial nuevo. Usa **Salir de la sala** para liberar inmediatamente tu plaza; cerrar la pestaña utiliza el retiro por inactividad.
 
 ## Desconexión, reingreso y administración
 
 El navegador actualiza presencia cada cinco segundos. Tras **25 segundos sin actualización** se considera Sin conexión; si transcurren **30 segundos adicionales**, se libera la plaza (55 segundos desde la última actualización). Scheduler hace la limpieza incluso si ningún navegador está consultando. El plazo se comprueba también al consultar, entrar e iniciar.
 
-El jugador permanece guardado como inactivo: no se borran su saldo ni sus apuestas. Al volver con la misma sesión, aparece **Volver a entrar**. Si la sala está llena se rechaza el reingreso sin modificar su saldo. Para volver debe tener al menos $5 y una plaza libre. Puede recargar desde la pantalla de sala aun estando fuera; vuelve con su identidad y saldo anterior. Las apuestas confirmadas siguen participando aunque su dueño salga o se desconecte.
+El jugador permanece guardado como inactivo: no se borran su saldo ni sus apuestas. Al volver con la misma cuenta, aparece **Volver a entrar**. Si la sala está llena se rechaza el reingreso sin modificar su saldo. Para volver debe tener al menos $5 y una plaza libre. Puede recargar desde la pantalla de sala aun estando fuera; vuelve con su identidad y saldo anterior. Las apuestas confirmadas siguen participando aunque su dueño salga o se desconecte.
 
-El administrador tiene un botón **Quitar** para cada otro jugador. El retiro libera la plaza, pero no es un bloqueo permanente: el jugador puede volver si tiene al menos $5 y hay espacio. Si no tiene saldo, puede recargar mientras está fuera; recargar no reserva una plaza. No permite cancelar apuestas ajenas ni alterar resultados. Si el administrador sale o es retirado por inactividad, el rol pasa al primer jugador activo; cuando la sala queda vacía no hay administrador hasta que alguien vuelva a entrar.
+El administrador tiene un botón **Quitar** para cada otro jugador. El retiro libera la plaza y **bloquea el reingreso** de ese jugador a la sala (ni con «Volver a entrar» ni desde el formulario de unirse, aunque inicie sesión desde otro navegador, porque el bloqueo está ligado a su cuenta); conserva su saldo y sus apuestas ya confirmadas. Quien sale voluntariamente o es retirado por inactividad sí puede volver si tiene al menos $5 y hay espacio; si no tiene saldo, puede recargar mientras está fuera, y recargar no reserva una plaza. No permite cancelar apuestas ajenas ni alterar resultados. Si el administrador sale o es retirado por inactividad, el rol pasa al primer jugador activo; cuando la sala queda vacía no hay administrador hasta que alguien vuelva a entrar.
 
-## Página expirada (419)
+## Sesión vencida (401)
 
-Los formularios de entrada actualizan su token CSRF antes de enviarse. Las acciones del juego, ante un 419, obtienen el token vigente y reintentan una sola vez. El 419 se rechaza antes de ejecutar la operación, por lo que este reintento no duplica descuentos o recargas. No se reintentan automáticamente errores de red cuya operación pudiera haberse guardado.
-
-Un formulario HTML vencido redirige a la bienvenida con un aviso y sus datos recuperables, en lugar de dejar una página de error genérica. La protección CSRF sigue activa. Una sesión realmente perdida por borrar cookies o cambiar de dirección/IP no permite recuperar identidad por nombre: vuelve a ingresar desde la bienvenida. Mantén la misma dirección durante la partida; no alternes `localhost` y la IP de la laptop.
+Las acciones del juego no usan cookies ni CSRF: viajan con el JWT en la cabecera `Authorization`, que un sitio ajeno no puede añadir. Si el token vence o se invalida, la API responde 401 y la página lleva al login con un aviso; al entrar de nuevo vuelve a la misma sala con el mismo jugador y saldo. Mantén la misma dirección durante la partida: `localStorage` es distinto para `localhost` y para la IP de la laptop, así que cambiar de dirección pide iniciar sesión otra vez.
 
 ## Jugar por LAN
 
@@ -66,18 +110,32 @@ Un formulario HTML vencido redirige a la bienvenida con un aviso y sus datos rec
 4. En los navegadores abre, por ejemplo, `http://192.168.100.101:8000`, usando la IP real del servidor. El puerto lleva **dos puntos**, no una barra.
 5. Permite TCP 8000 y 8080 en la red privada del firewall del servidor si fuera necesario, manteniendo el firewall activo.
 6. Crea una sala pública o privada y comparte el código o utiliza el directorio público.
-7. Espera el auto check o marca listo manualmente; el administrador inicia desde dos jugadores.
+7. Cada compañero inicia sesión con su cuenta (o crea una) en su propio navegador.
+8. Espera el auto check o marca listo manualmente; el administrador inicia desde dos jugadores.
 
-Las bibliotecas están compiladas localmente en `public/js/sala.js`. Después de instalar dependencias e imágenes puede jugarse por LAN sin Internet. Si cambias puertos, ajusta `APP_PORT` y `REVERB_PUBLIC_PORT` en `.env`, recrea los contenedores y utiliza el nuevo puerto web.
+Las bibliotecas están compiladas localmente en `public/js/sala.js` e `public/js/inicio.js`. Después de instalar dependencias e imágenes puede jugarse por LAN sin Internet. Si cambias puertos, ajusta `APP_PORT` y `REVERB_PUBLIC_PORT` en `.env`, recrea los contenedores y utiliza el nuevo puerto web.
 
 ## Código y consistencia
 
-Se conservan exactamente dos clases en `app/Services`:
+`app/Services` tiene tres clases, cada una con una sola responsabilidad:
 
 - **ApuestaService**: registrar apuestas, cancelar y devolver montos antes del cierre, y recargar saldo simulado.
-- **RondaService**: iniciar y resolver rondas, y coordinar las plazas y el administrador de la partida.
+- **RondaService**: iniciar y resolver rondas.
+- **PresenciaService**: plazas de la sala (inactividad, salida, expulsión, reingreso) y reasignación del administrador.
 
-Los controladores reciben HTTP; las vistas y JavaScript presentan las acciones; los modelos representan datos. Las transacciones bloquean primero la sala y luego los registros afectados para serializar apuestas, rollbacks, salidas y resoluciones. La restricción única `(ronda_id, color)` sigue activa; se retiró `(ronda_id, jugador_id)` para aceptar varios colores por persona.
+Laravel crea los servicios desde su contenedor y los inyecta por constructor en los controladores y como parámetros en el comando `ruleta:resolver`; `RondaService` recibe `PresenciaService` de la misma forma. Nadie usa `new` para crear un servicio.
+
+**Excepciones propias.** Las reglas del juego que se rechazan lanzan clases de `app/Exceptions` que heredan de `RuletaException` (por ejemplo `ColorOcupadoException`, `SaldoInsuficienteException`, `JugadorExpulsadoException`). Cada una sabe registrarse (`report`) y responder (`render`): 422 con el mensaje en español para JSON, o volver al formulario con el error en HTML. Al lanzarse dentro de una transacción, PostgreSQL deshace todo lo hecho.
+
+**Logs.** El canal `ruleta` (`config/logging.php`) escribe a diario en `storage/logs/ruleta-AAAA-MM-DD.log`: rondas iniciadas y resueltas, apuestas, rollbacks, recargas, salidas, expulsiones, retiros por inactividad, reglas rechazadas y fallos al avisar por WebSocket. Las pruebas escriben en `testing-ruleta-*.log` para no mezclarse. Para verlo en vivo:
+
+```powershell
+docker compose exec app sh -c "tail -f storage/logs/ruleta-*.log"
+```
+
+**ACID.** Atomicidad: cada operación de dinero o plazas es un `DB::transaction`; si algo falla, se deshace completa. Consistencia: restricciones únicas, claves foráneas y validaciones antes de escribir. Aislamiento: `lockForUpdate` sobre la sala serializa las operaciones concurrentes de esa sala. Durabilidad: PostgreSQL confirma en disco y el volumen `ruleta_db` conserva los datos entre reinicios.
+
+`AuthController` emite, renueva e invalida tokens. Los controladores reciben HTTP; las vistas y JavaScript presentan las acciones; los modelos representan datos. Las transacciones bloquean primero la sala y luego los registros afectados para serializar apuestas, rollbacks, salidas y resoluciones. La restricción única `(ronda_id, color)` sigue activa; se retiró `(ronda_id, jugador_id)` para aceptar varios colores por persona.
 
 Los saldos son centavos enteros. Resolver y pagar es una transacción: repetir el comando no vuelve a pagar. Cancelar una apuesta la elimina y la segunda cancelación no vuelve a devolver dinero. El historial de jugadores y apuestas confirmadas no se borra al liberar una plaza.
 
@@ -100,7 +158,7 @@ docker compose exec db psql -U ruleta -d ruleta -c "CREATE DATABASE ruleta_prueb
 docker compose exec -e DB_CONNECTION=pgsql -e DB_DATABASE=ruleta_pruebas app php artisan test
 ```
 
-Se comprueban saldos, apuestas múltiples, exclusividad de color, rollback propio y vencido, pagos únicos, mínimo de participantes, limpieza de inactivos, recuperación de plazas, capacidad, permisos, recargas, privacidad del directorio y salas recientes. También se verificó en navegadores el auto check cancelable, la recuperación de un CSRF vencido, las reservas con distintos montos, el reingreso, la expulsión y el diseño móvil.
+Se comprueban saldos, apuestas múltiples, exclusividad de color, rollback propio y vencido, pagos únicos, mínimo de participantes, limpieza de inactivos, recuperación de plazas, capacidad, permisos, recargas, privacidad del directorio, salas recientes por cuenta, excepciones propias con rollback de la transacción, registro en el log, inyección de servicios y JWT (401 sin token, login con claim `name`, token alterado, registro con nombre único, logout que invalida el token, identidad tomada del token). También se verificó en navegadores el login, el regreso a la sala tras un token inválido, el auto check cancelable, las reservas con distintos montos, el reingreso, la expulsión y el diseño móvil.
 
 Comandos útiles:
 
@@ -113,6 +171,6 @@ docker compose exec app php artisan ruleta:resolver
 
 ## Límites del prototipo
 
-La identidad depende de la sesión del navegador, sin cuentas ni contraseñas. Cada jugador debe usar un navegador/perfil independiente. Las salas recientes y la recuperación de identidad requieren conservar la sesión. No hay identificación personal para impedir que alguien con una sesión totalmente nueva utilice otro nombre.
+La identidad es la cuenta del jugador (JWT). Las cuentas no verifican el correo ni permiten recuperar contraseñas, y el token en `localStorage` podría leerlo un script inyectado en la página (la interfaz no inserta HTML ajeno para evitarlo). Para producción se usaría HTTPS, que aquí no se configura por ser una LAN de clase.
 
 La cuenta de auto check se ejecuta en el navegador: una pestaña suspendida puede retrasarla. El cierre y los montos siempre se validan en el servidor. La instalación tiene un único servidor físico; si se apaga, el juego se interrumpe hasta recuperarlo. La banca y las recargas son simuladas.

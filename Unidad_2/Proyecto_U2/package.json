@@ -3,8 +3,8 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "build": "esbuild resources/js/sala.js --bundle --minify --outfile=public/js/sala.js",
-        "dev": "esbuild resources/js/sala.js --bundle --outfile=public/js/sala.js --watch"
+        "build": "esbuild resources/js/sala.js resources/js/inicio.js --bundle --minify --outdir=public/js",
+        "dev": "esbuild resources/js/sala.js resources/js/inicio.js --bundle --outdir=public/js --watch"
     },
     "devDependencies": {
         "esbuild": "^0.28.1"

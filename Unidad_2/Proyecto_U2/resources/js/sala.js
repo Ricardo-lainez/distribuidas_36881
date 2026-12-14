@@ -1,8 +1,12 @@
 import Echo from 'laravel-echo';
 import Pusher from 'pusher-js';
+import {api, irAlLogin, pintarCabecera, renovarSiHaceFalta, SesionVencida, token} from './auth.js';
 
 window.Pusher = Pusher;
 const config = window.ruletaConfig;
+// Sin JWT no hay identidad: se vuelve al login y luego a esta sala.
+if (!token()) irAlLogin('Inicia sesión para entrar a la sala.');
+pintarCabecera();
 const el = (id) => document.getElementById(id);
 const dinero = (c) => new Intl.NumberFormat('es-EC', {style: 'currency', currency: 'USD'}).format(c / 100);
 let estado, seleccionado = null, consultando = false, repetir = false, ocupado = false;
@@ -18,27 +22,14 @@ function aviso(mensaje, error = false) {
     el('aviso').hidden = false;
 }
 
-async function peticion(ruta, datos, reintento = false) {
-    const response = await fetch(`${config.base}/${ruta}`, {
-        method: datos === undefined ? 'GET' : 'POST',
-        headers: {Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content},
-        body: datos === undefined ? undefined : JSON.stringify(datos),
-        signal: AbortSignal.timeout(10000),
-    });
-    if (response.status === 419 && datos !== undefined && !reintento) {
-        const nueva = await fetch('/sesion/csrf', {headers: {Accept: 'application/json'}, cache: 'no-store'});
-        if (nueva.ok) {
-            const sesion = await nueva.json();
-            document.querySelector('meta[name="csrf-token"]').content = sesion.token;
-            return peticion(ruta, datos, true);
-        }
+// Todas las acciones van a /api/salas/{codigo}/... con Authorization: Bearer <token>.
+async function peticion(ruta, datos) {
+    try {
+        return await api(`salas/${config.codigo}/${ruta}`, datos);
+    } catch (error) {
+        if (error instanceof SesionVencida) irAlLogin(error.message);
+        throw error;
     }
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) {
-        if (response.status === 419) throw new Error('Tu sesión venció. Recarga la página.');
-        throw new Error(Object.values(body.errors || {}).flat()[0] || body.message || 'No se pudo completar la operación.');
-    }
-    return body;
 }
 
 async function actualizar() {
@@ -92,8 +83,8 @@ function mostrarResultado(ronda, conAnimacion) {
 function pintar() {
     const {yo, jugadores, ronda, sala} = estado;
     el('fuera-sala').hidden = yo.activo;
-    el('motivo-salida').textContent = `${yo.expulsado ? 'El administrador te retiró de la sala.' : 'Ya no ocupas una plaza.'} ${yo.saldo_centavos < 500 ? 'Recarga al menos $5 para poder volver.' : 'Puedes volver a entrar si hay una plaza libre.'}`;
-    el('volver').hidden = false;
+    el('motivo-salida').textContent = `${yo.expulsado ? 'El administrador te retiró de la sala.' : 'Ya no ocupas una plaza.'} ${yo.expulsado ? 'No puedes volver a entrar a esta sala.' : yo.saldo_centavos < 500 ? 'Recarga al menos $5 para poder volver.' : 'Puedes volver a entrar si hay una plaza libre.'}`;
+    el('volver').hidden = yo.expulsado;
     el('volver').disabled = ocupado || yo.saldo_centavos < 500;
     el('salir').disabled = !yo.activo || ocupado;
     el('recargar').disabled = ocupado;
@@ -257,4 +248,6 @@ echo.connector.pusher.connection.bind('state_change', ({current}) => {
 actualizar();
 // Presencia y recuperación de eventos perdidos al desconectarse.
 setInterval(actualizar, 5000); setInterval(reloj, 200);
+// El JWT vence (JWT_TTL); se renueva antes de que eso interrumpa la partida.
+renovarSiHaceFalta(); setInterval(renovarSiHaceFalta, 5 * 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) actualizar(); });

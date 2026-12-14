@@ -5,6 +5,7 @@ namespace App\Events;
 use Illuminate\Broadcasting\Channel;
 use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Foundation\Events\Dispatchable;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class SalaActualizada implements ShouldBroadcastNow
@@ -25,6 +26,7 @@ class SalaActualizada implements ShouldBroadcastNow
         try {
             static::dispatch($codigo);
         } catch (Throwable $exception) {
+            Log::channel('ruleta')->error('No se pudo avisar por WebSocket', ['sala' => $codigo, 'error' => $exception->getMessage()]);
             report($exception);
         }
     }

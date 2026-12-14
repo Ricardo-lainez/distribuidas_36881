@@ -2,15 +2,16 @@
 
 use App\Models\Ronda;
 use App\Models\Sala;
+use App\Services\PresenciaService;
 use App\Services\RondaService;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
 
-Artisan::command('ruleta:resolver', function () {
-    $servicio = new RondaService;
-    Sala::whereHas('jugadores', fn ($q) => $q->where('activo', true))->each(fn (Sala $sala) => $servicio->limpiarSala($sala));
-    Ronda::where('estado', 'apostando')->where('cierra_en', '<=', now())->each(function (Ronda $ronda) use ($servicio) {
-        if ($servicio->resolver($ronda)) {
+// Los servicios llegan por inyección: Laravel los crea desde su contenedor.
+Artisan::command('ruleta:resolver', function (RondaService $rondas, PresenciaService $presencia) {
+    Sala::whereHas('jugadores', fn ($q) => $q->where('activo', true))->each(fn (Sala $sala) => $presencia->limpiarSala($sala));
+    Ronda::where('estado', 'apostando')->where('cierra_en', '<=', now())->each(function (Ronda $ronda) use ($rondas) {
+        if ($rondas->resolver($ronda)) {
             $this->info("Ronda {$ronda->id} resuelta.");
         }
     });

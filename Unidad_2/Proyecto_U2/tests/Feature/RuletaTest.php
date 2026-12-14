@@ -3,13 +3,20 @@
 namespace Tests\Feature;
 
 use App\Events\SalaActualizada;
+use App\Exceptions\ColorOcupadoException;
+use App\Exceptions\RuletaException;
+use App\Exceptions\SaldoInsuficienteException;
 use App\Models\Jugador;
 use App\Models\Sala;
+use App\Models\User;
 use App\Services\ApuestaService;
+use App\Services\PresenciaService;
 use App\Services\RondaService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use Tests\TestCase;
+use Tymon\JWTAuth\Facades\JWTAuth;
 
 class RuletaTest extends TestCase
 {
@@ -21,17 +28,29 @@ class RuletaTest extends TestCase
         $sala = Sala::create(['codigo' => 'ABC123', 'capacidad' => $cantidad, 'duracion_segundos' => 30]);
         $jugadores = collect();
         for ($i = 0; $i < $cantidad; $i++) {
-            $jugadores->push($sala->jugadores()->create(['nombre' => 'Jugador '.$i, 'saldo_centavos' => 10000, 'listo' => true, 'ultima_conexion' => now()]));
+            $usuario = User::factory()->create(['name' => 'Jugador '.$i, 'email' => "jugador{$i}@ruleta.test"]);
+            $jugadores->push($sala->jugadores()->create(['user_id' => $usuario->id, 'nombre' => $usuario->name, 'saldo_centavos' => 10000, 'listo' => true, 'ultima_conexion' => now()]));
         }
         $sala->update(['administrador_id' => $jugadores[0]->id]);
 
         return [$sala, $jugadores];
     }
 
+    // Firma un JWT para el usuario del jugador (o un User) y lo envía como Authorization: Bearer.
+    private function como(Jugador|User $quien): static
+    {
+        $usuario = $quien instanceof User ? $quien : User::findOrFail($quien->user_id);
+        // Cada petición de prueba debe leer su propio token, como en un proceso PHP nuevo.
+        $this->app->forgetInstance('tymon.jwt');
+        $this->app['auth']->forgetGuards();
+
+        return $this->withToken(JWTAuth::fromUser($usuario));
+    }
+
     public function test_la_vista_de_sala_renderiza_la_configuracion_del_navegador(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $this->withSession(['jugador_id' => $jugadores[0]->id])
+        $this->como($jugadores[0])
             ->get('/salas/ABC123')
             ->assertOk()
             ->assertSee('window.ruletaConfig', false)
@@ -40,45 +59,52 @@ class RuletaTest extends TestCase
 
     public function test_crear_sala_guarda_dinero_sin_redondeo_y_al_administrador(): void
     {
-        $this->post('/salas', ['nombre' => 'Andrea', 'monto' => '25.35', 'capacidad' => 4, 'duracion_segundos' => 30])->assertRedirect();
+        $andrea = User::factory()->create(['name' => 'Andrea']);
+        $this->como($andrea)->postJson('/api/salas', ['monto' => '25.35', 'capacidad' => 4, 'duracion_segundos' => 30])
+            ->assertCreated()->assertJsonStructure(['codigo', 'url']);
         $jugador = Jugador::firstOrFail();
         $this->assertSame(2535, $jugador->saldo_centavos);
+        $this->assertSame('Andrea', $jugador->nombre);
+        $this->assertSame($andrea->id, $jugador->user_id);
         $this->assertSame($jugador->id, Sala::first()->administrador_id);
-        $this->assertSame($jugador->id, session('jugador_id'));
     }
 
     public function test_ingreso_rechaza_saldo_menor_al_minimo(): void
     {
-        $this->post('/salas', ['nombre' => 'Andrea', 'monto' => '4.99', 'capacidad' => 4, 'duracion_segundos' => 30])->assertSessionHasErrors('monto');
+        $this->como(User::factory()->create())->postJson('/api/salas', ['monto' => '4.99', 'capacidad' => 4, 'duracion_segundos' => 30])
+            ->assertUnprocessable()->assertJsonValidationErrors('monto');
         $this->assertDatabaseCount('jugadores', 0);
     }
 
-    public function test_no_admite_nombres_duplicados_ni_jugadores_fuera_de_capacidad(): void
+    public function test_un_usuario_no_se_duplica_y_se_respeta_la_capacidad(): void
     {
         [$sala, $jugadores] = $this->mesa();
         $jugadores[1]->delete();
-        $this->post('/salas/unirse', ['nombre' => 'jugador 0', 'monto' => '20', 'codigo' => 'abc123'])->assertSessionHasErrors('nombre');
-        $this->post('/salas/unirse', ['nombre' => 'Invitado', 'monto' => '20', 'codigo' => $sala->codigo])->assertRedirect();
-        $this->flushSession();
-        $this->post('/salas/unirse', ['nombre' => 'Extra', 'monto' => '20', 'codigo' => $sala->codigo])->assertSessionHasErrors('codigo');
+        $invitado = User::factory()->create(['name' => 'Invitado']);
+        $this->como($invitado)->postJson('/api/salas/unirse', ['monto' => '20', 'codigo' => 'abc123'])->assertCreated();
+        $this->como($invitado)->postJson('/api/salas/unirse', ['monto' => '20', 'codigo' => 'ABC123'])->assertOk();
+        $this->assertDatabaseCount('jugadores', 2);
+        $this->como(User::factory()->create(['name' => 'Extra']))->postJson('/api/salas/unirse', ['monto' => '20', 'codigo' => 'ABC123'])
+            ->assertUnprocessable()->assertJsonValidationErrors('codigo');
+        $this->como($invitado)->postJson('/api/salas/unirse', ['monto' => '20', 'codigo' => 'ZZZ999'])->assertJsonValidationErrors('codigo');
     }
 
     public function test_solo_el_administrador_puede_iniciar(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $this->withSession(['jugador_id' => $jugadores[1]->id])->postJson('/salas/ABC123/iniciar')->assertForbidden();
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/iniciar')->assertForbidden();
     }
 
     public function test_se_necesitan_todos_los_jugadores_listos_y_conectados(): void
     {
         [$sala, $jugadores] = $this->mesa();
         $jugadores[1]->update(['listo' => false]);
-        $this->withSession(['jugador_id' => $jugadores[0]->id])->postJson('/salas/ABC123/iniciar')->assertUnprocessable();
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/iniciar')->assertUnprocessable();
         $jugadores[1]->update(['listo' => true, 'ultima_conexion' => now()->subSeconds(30)]);
-        $this->postJson('/salas/ABC123/iniciar')->assertUnprocessable();
+        $this->postJson('/api/salas/ABC123/iniciar')->assertUnprocessable();
         $jugadores[1]->update(['ultima_conexion' => now()]);
-        $this->postJson('/salas/ABC123/iniciar')->assertOk();
-        $this->postJson('/salas/ABC123/iniciar')->assertUnprocessable();
+        $this->postJson('/api/salas/ABC123/iniciar')->assertOk();
+        $this->postJson('/api/salas/ABC123/iniciar')->assertUnprocessable();
         $this->assertDatabaseCount('rondas', 1);
     }
 
@@ -86,17 +112,17 @@ class RuletaTest extends TestCase
     {
         [$sala, $jugadores] = $this->mesa();
         $sala->update(['capacidad' => 4]);
-        $this->withSession(['jugador_id' => $jugadores[0]->id])->postJson('/salas/ABC123/iniciar')->assertOk();
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/iniciar')->assertOk();
     }
 
     public function test_color_exclusivo_y_varias_apuestas_por_jugador(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $ronda = (new RondaService)->iniciar($sala, $jugadores[0]);
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
         $datos = ['ronda_id' => $ronda->id, 'color' => 'verde', 'monto' => '5.25'];
-        $this->withSession(['jugador_id' => $jugadores[0]->id])->postJson('/salas/ABC123/apuestas', $datos)->assertOk();
-        $this->postJson('/salas/ABC123/apuestas', [...$datos, 'color' => 'rojo', 'monto' => '8'])->assertOk();
-        $this->withSession(['jugador_id' => $jugadores[1]->id])->postJson('/salas/ABC123/apuestas', $datos)->assertUnprocessable();
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/apuestas', $datos)->assertOk();
+        $this->postJson('/api/salas/ABC123/apuestas', [...$datos, 'color' => 'rojo', 'monto' => '8'])->assertOk();
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/apuestas', $datos)->assertUnprocessable();
         $this->assertSame(8675, $jugadores[0]->fresh()->saldo_centavos);
         $this->assertSame(10000, $jugadores[1]->fresh()->saldo_centavos);
         $this->assertDatabaseCount('apuestas', 2);
@@ -105,31 +131,31 @@ class RuletaTest extends TestCase
     public function test_rechaza_montos_invalidos_saldo_insuficiente_y_colores_inexistentes(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $ronda = (new RondaService)->iniciar($sala, $jugadores[0]);
-        $this->withSession(['jugador_id' => $jugadores[0]->id]);
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
+        $this->como($jugadores[0]);
         foreach (['-1', '0', '4.99', '100.01', '5.001', 'abc', '1e4'] as $monto) {
-            $this->postJson('/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'verde', 'monto' => $monto])->assertUnprocessable();
+            $this->postJson('/api/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'verde', 'monto' => $monto])->assertUnprocessable();
         }
-        $this->postJson('/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'invisible', 'monto' => '5'])->assertUnprocessable();
+        $this->postJson('/api/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'invisible', 'monto' => '5'])->assertUnprocessable();
         $this->assertSame(10000, $jugadores[0]->fresh()->saldo_centavos);
     }
 
     public function test_el_servidor_rechaza_apuestas_al_vencer_el_plazo_aunque_scheduler_no_haya_cerrado(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $ronda = (new RondaService)->iniciar($sala, $jugadores[0]);
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
         $this->travel(31)->seconds();
-        $this->withSession(['jugador_id' => $jugadores[0]->id])->postJson('/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'verde', 'monto' => '5'])->assertUnprocessable();
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'verde', 'monto' => '5'])->assertUnprocessable();
         $this->assertDatabaseCount('apuestas', 0);
     }
 
     public function test_resolver_paga_un_solo_ganador_y_no_repite_el_pago(): void
     {
         [$sala, $jugadores] = $this->mesa(10);
-        $servicio = new RondaService;
+        $servicio = app(RondaService::class);
         $ronda = $servicio->iniciar($sala, $jugadores[0]);
         foreach (config('ruleta.colores') as $i => $color) {
-            (new ApuestaService)->apostar($jugadores[$i], $ronda->id, $color['id'], 500);
+            app(ApuestaService::class)->apostar($jugadores[$i], $ronda->id, $color['id'], 500);
         }
         $this->assertFalse($servicio->resolver($ronda));
         $this->travel(31)->seconds();
@@ -147,7 +173,7 @@ class RuletaTest extends TestCase
     public function test_una_ronda_sin_apuestas_tambien_se_resuelve_y_scheduler_es_repetible(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $ronda = (new RondaService)->iniciar($sala, $jugadores[0]);
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
         $this->travel(31)->seconds();
         $this->artisan('ruleta:resolver')->assertExitCode(0);
         $color = $ronda->fresh()->color_ganador;
@@ -156,11 +182,12 @@ class RuletaTest extends TestCase
         $this->assertSame(20000, (int) Jugador::sum('saldo_centavos'));
     }
 
-    public function test_sesion_obligatoria_y_saldo_no_expuesto_a_otros(): void
+    public function test_token_obligatorio_y_saldo_no_expuesto_a_otros(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $this->getJson('/salas/ABC123/estado')->assertForbidden();
-        $response = $this->withSession(['jugador_id' => $jugadores[0]->id])->getJson('/salas/ABC123/estado')->assertOk();
+        $this->getJson('/api/salas/ABC123/estado')->assertUnauthorized();
+        $this->como(User::factory()->create())->getJson('/api/salas/ABC123/estado')->assertForbidden();
+        $response = $this->como($jugadores[0])->getJson('/api/salas/ABC123/estado')->assertOk();
         $response->assertJsonPath('yo.saldo_centavos', 10000);
         $this->assertArrayNotHasKey('saldo_centavos', $response->json('jugadores.1'));
     }
@@ -168,8 +195,8 @@ class RuletaTest extends TestCase
     public function test_no_se_puede_apostar_con_identidad_enviada_por_el_cliente(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $ronda = (new RondaService)->iniciar($sala, $jugadores[0]);
-        $this->withSession(['jugador_id' => $jugadores[0]->id])->postJson('/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'verde', 'monto' => '5', 'jugador_id' => $jugadores[1]->id, 'saldo_centavos' => 999999])->assertOk();
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'verde', 'monto' => '5', 'jugador_id' => $jugadores[1]->id, 'saldo_centavos' => 999999])->assertOk();
         $this->assertSame(9500, $jugadores[0]->fresh()->saldo_centavos);
         $this->assertSame(10000, $jugadores[1]->fresh()->saldo_centavos);
     }
@@ -177,23 +204,23 @@ class RuletaTest extends TestCase
     public function test_rollback_devuelve_saldo_libera_color_y_no_paga_dos_veces(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $ronda = (new RondaService)->iniciar($sala, $jugadores[0]);
-        $apuesta = (new ApuestaService)->apostar($jugadores[0], $ronda->id, 'verde', 735);
-        $this->withSession(['jugador_id' => $jugadores[1]->id])->postJson('/salas/ABC123/apuestas/'.$apuesta->id.'/cancelar')->assertNotFound();
-        $this->withSession(['jugador_id' => $jugadores[0]->id])->postJson('/salas/ABC123/apuestas/'.$apuesta->id.'/cancelar')->assertOk();
-        $this->postJson('/salas/ABC123/apuestas/'.$apuesta->id.'/cancelar')->assertNotFound();
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
+        $apuesta = app(ApuestaService::class)->apostar($jugadores[0], $ronda->id, 'verde', 735);
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/apuestas/'.$apuesta->id.'/cancelar')->assertUnprocessable()->assertJsonValidationErrors(['apuesta' => 'no es tuya']);
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/apuestas/'.$apuesta->id.'/cancelar')->assertOk();
+        $this->postJson('/api/salas/ABC123/apuestas/'.$apuesta->id.'/cancelar')->assertUnprocessable();
         $this->assertSame(10000, $jugadores[0]->fresh()->saldo_centavos);
-        (new ApuestaService)->apostar($jugadores[1], $ronda->id, 'verde', 500);
+        app(ApuestaService::class)->apostar($jugadores[1], $ronda->id, 'verde', 500);
         $this->assertDatabaseCount('apuestas', 1);
     }
 
     public function test_varios_colores_del_mismo_jugador_se_liquidan_solo_por_el_color_ganador(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $servicio = new RondaService;
+        $servicio = app(RondaService::class);
         $ronda = $servicio->iniciar($sala, $jugadores[0]);
         foreach (config('ruleta.colores') as $color) {
-            (new ApuestaService)->apostar($jugadores[0], $ronda->id, $color['id'], 500);
+            app(ApuestaService::class)->apostar($jugadores[0], $ronda->id, $color['id'], 500);
         }
         $this->assertSame(5000, $jugadores[0]->fresh()->saldo_centavos);
         $this->travel(31)->seconds();
@@ -207,10 +234,10 @@ class RuletaTest extends TestCase
     public function test_rollback_no_se_admite_despues_del_cierre(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $ronda = (new RondaService)->iniciar($sala, $jugadores[0]);
-        $apuesta = (new ApuestaService)->apostar($jugadores[0], $ronda->id, 'verde', 500);
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
+        $apuesta = app(ApuestaService::class)->apostar($jugadores[0], $ronda->id, 'verde', 500);
         $this->travel(31)->seconds();
-        $this->withSession(['jugador_id' => $jugadores[0]->id])->postJson('/salas/ABC123/apuestas/'.$apuesta->id.'/cancelar')->assertUnprocessable();
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/apuestas/'.$apuesta->id.'/cancelar')->assertUnprocessable();
         $this->assertSame(9500, $jugadores[0]->fresh()->saldo_centavos);
     }
 
@@ -218,21 +245,21 @@ class RuletaTest extends TestCase
     {
         [$sala, $jugadores] = $this->mesa();
         $jugadores[1]->update(['activo' => false]);
-        $this->withSession(['jugador_id' => $jugadores[0]->id])->postJson('/salas/ABC123/iniciar')->assertUnprocessable();
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/iniciar')->assertUnprocessable();
         $jugadores[1]->update(['activo' => true, 'saldo_centavos' => 0]);
-        $this->postJson('/salas/ABC123/iniciar')->assertUnprocessable();
+        $this->postJson('/api/salas/ABC123/iniciar')->assertUnprocessable();
     }
 
     public function test_desconexion_se_retira_30_segundos_despues_del_umbral_y_puede_volver(): void
     {
         [$sala, $jugadores] = $this->mesa();
         $jugadores[1]->update(['ultima_conexion' => now()->subSeconds(54)]);
-        (new RondaService)->limpiarSala($sala);
+        app(PresenciaService::class)->limpiarSala($sala);
         $this->assertTrue($jugadores[1]->fresh()->activo);
         $this->travel(2)->seconds();
-        (new RondaService)->limpiarSala($sala);
+        app(PresenciaService::class)->limpiarSala($sala);
         $this->assertFalse($jugadores[1]->fresh()->activo);
-        $this->withSession(['jugador_id' => $jugadores[1]->id])->postJson('/salas/ABC123/volver')->assertOk();
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/volver')->assertOk();
         $this->assertTrue($jugadores[1]->fresh()->activo);
         $this->assertSame(10000, $jugadores[1]->fresh()->saldo_centavos);
     }
@@ -240,9 +267,9 @@ class RuletaTest extends TestCase
     public function test_reingreso_rechaza_sala_llena_sin_cambiar_saldo_ni_identidad(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        (new RondaService)->retirar($sala, $jugadores[1]);
+        app(PresenciaService::class)->retirar($sala, $jugadores[1]);
         $sala->jugadores()->create(['nombre' => 'Nuevo', 'saldo_centavos' => 5000, 'ultima_conexion' => now()]);
-        $this->withSession(['jugadores_salas' => [$sala->id => $jugadores[1]->id]])->postJson('/salas/ABC123/volver')->assertUnprocessable();
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/volver')->assertUnprocessable();
         $this->assertFalse($jugadores[1]->fresh()->activo);
         $this->assertSame(10000, $jugadores[1]->fresh()->saldo_centavos);
     }
@@ -251,24 +278,36 @@ class RuletaTest extends TestCase
     {
         [$sala, $jugadores] = $this->mesa(3);
         $jugadores[2]->update(['saldo_centavos' => 0]);
-        $this->withSession(['jugador_id' => $jugadores[1]->id])->postJson('/salas/ABC123/jugadores/'.$jugadores[2]->id.'/quitar')->assertForbidden();
-        $this->withSession(['jugador_id' => $jugadores[0]->id])->postJson('/salas/ABC123/jugadores/'.$jugadores[2]->id.'/quitar')->assertOk();
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/jugadores/'.$jugadores[2]->id.'/quitar')->assertForbidden();
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/jugadores/'.$jugadores[2]->id.'/quitar')->assertOk();
         $this->assertTrue($jugadores[2]->fresh()->expulsado);
-        $this->withSession(['jugador_id' => $jugadores[2]->id])->postJson('/salas/ABC123/volver')->assertUnprocessable();
-        $this->withSession(['jugador_id' => $jugadores[0]->id])->postJson('/salas/ABC123/salir')->assertOk();
+        $this->como($jugadores[2])->postJson('/api/salas/ABC123/volver')->assertUnprocessable();
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/salir')->assertOk();
         $this->assertSame($jugadores[1]->id, $sala->fresh()->administrador_id);
+    }
+
+    public function test_expulsado_no_puede_volver_ni_por_el_formulario_de_unirse(): void
+    {
+        [$sala, $jugadores] = $this->mesa(3);
+        app(PresenciaService::class)->retirar($sala, $jugadores[2], $jugadores[0]);
+        $this->como($jugadores[2]);
+        $this->postJson('/api/salas/ABC123/volver')->assertUnprocessable()->assertJsonValidationErrors('sala');
+        $this->postJson('/api/salas/unirse', ['codigo' => 'abc123', 'monto' => '10'])->assertUnprocessable()->assertJsonValidationErrors('sala');
+        $this->assertFalse($jugadores[2]->fresh()->activo);
+        $this->assertTrue($jugadores[2]->fresh()->expulsado);
+        $this->assertDatabaseCount('jugadores', 3);
     }
 
     public function test_retirado_sin_saldo_recarga_y_vuelve_con_la_misma_identidad(): void
     {
         [$sala, $jugadores] = $this->mesa();
         $jugadores[1]->update(['saldo_centavos' => 0]);
-        (new RondaService)->retirar($sala, $jugadores[1], $jugadores[0]);
-        $this->withSession(['jugador_id' => $jugadores[1]->id]);
-        $this->postJson('/salas/ABC123/volver')->assertUnprocessable()->assertJsonValidationErrors('saldo');
-        $this->postJson('/salas/ABC123/recargar', ['monto' => '12.34'])->assertOk();
+        app(PresenciaService::class)->retirar($sala, $jugadores[1]);
+        $this->como($jugadores[1]);
+        $this->postJson('/api/salas/ABC123/volver')->assertUnprocessable()->assertJsonValidationErrors('saldo');
+        $this->postJson('/api/salas/ABC123/recargar', ['monto' => '12.34'])->assertOk();
         $this->assertFalse($jugadores[1]->fresh()->activo);
-        $this->postJson('/salas/ABC123/volver')->assertOk();
+        $this->postJson('/api/salas/ABC123/volver')->assertOk();
         $this->assertTrue($jugadores[1]->fresh()->activo);
         $this->assertFalse($jugadores[1]->fresh()->expulsado);
         $this->assertSame(1234, $jugadores[1]->fresh()->saldo_centavos);
@@ -278,12 +317,12 @@ class RuletaTest extends TestCase
     public function test_retirado_con_saldo_puede_volver_pero_no_reserva_plaza_al_recargar(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        (new RondaService)->retirar($sala, $jugadores[1], $jugadores[0]);
-        $this->withSession(['jugador_id' => $jugadores[1]->id])->postJson('/salas/ABC123/volver')->assertOk();
-        (new RondaService)->retirar($sala, $jugadores[1]->fresh(), $jugadores[0]);
+        app(PresenciaService::class)->retirar($sala, $jugadores[1]);
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/volver')->assertOk();
+        app(PresenciaService::class)->retirar($sala, $jugadores[1]->fresh());
         $sala->jugadores()->create(['nombre' => 'Nueva plaza', 'saldo_centavos' => 1000, 'ultima_conexion' => now()]);
-        $this->postJson('/salas/ABC123/recargar', ['monto' => '5'])->assertOk();
-        $this->postJson('/salas/ABC123/volver')->assertUnprocessable();
+        $this->postJson('/api/salas/ABC123/recargar', ['monto' => '5'])->assertOk();
+        $this->postJson('/api/salas/ABC123/volver')->assertUnprocessable();
         $this->assertFalse($jugadores[1]->fresh()->activo);
         $this->assertSame(10500, $jugadores[1]->fresh()->saldo_centavos);
     }
@@ -292,7 +331,7 @@ class RuletaTest extends TestCase
     {
         [$sala, $jugadores] = $this->mesa();
         Sala::create(['codigo' => 'OTRA12', 'capacidad' => 2, 'duracion_segundos' => 30]);
-        $this->withSession(['jugador_id' => $jugadores[1]->id])->postJson('/salas/OTRA12/recargar', ['monto' => '10'])->assertForbidden();
+        $this->como($jugadores[1])->postJson('/api/salas/OTRA12/recargar', ['monto' => '10'])->assertForbidden();
         $this->assertSame(10000, $jugadores[1]->fresh()->saldo_centavos);
     }
 
@@ -300,12 +339,12 @@ class RuletaTest extends TestCase
     {
         [$sala, $jugadores] = $this->mesa();
         $jugadores[0]->update(['saldo_centavos' => 0, 'listo' => false]);
-        $this->withSession(['jugador_id' => $jugadores[0]->id])->postJson('/salas/ABC123/recargar', ['monto' => '12.34'])->assertOk();
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/recargar', ['monto' => '12.34'])->assertOk();
         $this->assertSame(1234, $jugadores[0]->fresh()->saldo_centavos);
         foreach (['-1', '4.99', '5.001', '1000000'] as $monto) {
-            $this->postJson('/salas/ABC123/recargar', ['monto' => $monto])->assertUnprocessable();
+            $this->postJson('/api/salas/ABC123/recargar', ['monto' => $monto])->assertUnprocessable();
         }
-        $this->postJson('/salas/ABC123/listo', ['listo' => true])->assertOk();
+        $this->postJson('/api/salas/ABC123/listo', ['listo' => true])->assertOk();
     }
 
     public function test_salas_publicas_no_muestran_privadas_llenas_o_en_juego(): void
@@ -314,27 +353,119 @@ class RuletaTest extends TestCase
         $this->get('/')->assertDontSee('ABC123');
         $sala->update(['publica' => true, 'capacidad' => 10]);
         $this->get('/')->assertSee('ABC123');
-        (new RondaService)->iniciar($sala, $jugadores[0]);
+        Sala::create(['codigo' => 'VACIA1', 'capacidad' => 4, 'duracion_segundos' => 30, 'publica' => true]);
+        $this->get('/')->assertDontSee('VACIA1');
+        app(RondaService::class)->iniciar($sala, $jugadores[0]);
         $this->get('/')->assertDontSee('ABC123');
     }
 
-    public function test_salas_recientes_pertenecen_a_la_sesion_y_conservan_el_acceso(): void
+    public function test_salas_recientes_pertenecen_al_usuario_y_conservan_el_acceso(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $this->withSession(['jugadores_salas' => [$sala->id => $jugadores[0]->id]])->get('/')->assertSee('ABC123');
+        $this->como($jugadores[0])->getJson('/api/mis-salas')->assertOk()->assertJsonPath('salas.0.codigo', 'ABC123');
+        $this->como(User::factory()->create())->getJson('/api/mis-salas')->assertOk()->assertJsonCount(0, 'salas');
         $this->get('/salas/ABC123')->assertOk();
-        $this->post('/salas/unirse', ['codigo' => 'ABC123'])->assertRedirect('/salas/ABC123');
+        $this->como($jugadores[0])->postJson('/api/salas/unirse', ['codigo' => 'ABC123'])->assertOk()->assertJsonPath('codigo', 'ABC123');
         $this->assertDatabaseCount('jugadores', 2);
     }
 
     public function test_las_apuestas_del_retirado_se_conservan_y_no_puede_seguir_apostando(): void
     {
         [$sala, $jugadores] = $this->mesa();
-        $ronda = (new RondaService)->iniciar($sala, $jugadores[0]);
-        (new ApuestaService)->apostar($jugadores[1], $ronda->id, 'verde', 500);
-        (new RondaService)->retirar($sala, $jugadores[1], $jugadores[0]);
-        $this->withSession(['jugador_id' => $jugadores[1]->id])->postJson('/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'rojo', 'monto' => '5'])->assertForbidden();
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
+        app(ApuestaService::class)->apostar($jugadores[1], $ronda->id, 'verde', 500);
+        app(PresenciaService::class)->retirar($sala, $jugadores[1], $jugadores[0]);
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'rojo', 'monto' => '5'])->assertForbidden();
         $this->assertDatabaseCount('apuestas', 1);
-        $this->getJson('/salas/ABC123/estado')->assertOk()->assertJsonPath('yo.activo', false);
+        $this->getJson('/api/salas/ABC123/estado')->assertOk()->assertJsonPath('yo.activo', false);
+    }
+
+    public function test_excepcion_propia_deshace_la_transaccion_completa(): void
+    {
+        [$sala, $jugadores] = $this->mesa();
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
+        app(ApuestaService::class)->apostar($jugadores[0], $ronda->id, 'verde', 500);
+        try {
+            app(ApuestaService::class)->apostar($jugadores[1], $ronda->id, 'verde', 700);
+            $this->fail('Se esperaba ColorOcupadoException');
+        } catch (ColorOcupadoException $e) {
+            $this->assertInstanceOf(RuletaException::class, $e);
+            $this->assertSame('color', $e->campo());
+        }
+        // Atomicidad: el rechazo no dejó el saldo descontado ni una apuesta a medias.
+        $this->assertSame(10000, $jugadores[1]->fresh()->saldo_centavos);
+        $this->assertDatabaseCount('apuestas', 1);
+    }
+
+    public function test_excepcion_propia_responde_422_y_queda_en_el_log(): void
+    {
+        $log = Log::spy();
+        $log->shouldReceive('channel')->andReturn($log);
+        [$sala, $jugadores] = $this->mesa();
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
+        $this->como($jugadores[1])
+            ->postJson('/api/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'rojo', 'monto' => '999'])
+            ->assertUnprocessable()->assertJsonValidationErrors('monto');
+        Log::shouldHaveReceived('channel')->with('ruleta')->atLeast()->once();
+        Log::shouldHaveReceived('warning')->withArgs(fn ($mensaje) => str_contains($mensaje, 'SaldoInsuficienteException'))->once();
+        Log::shouldHaveReceived('info')->withArgs(fn ($mensaje) => $mensaje === 'Ronda iniciada')->once();
+    }
+
+    public function test_los_servicios_se_inyectan_desde_el_contenedor(): void
+    {
+        $this->assertInstanceOf(RondaService::class, app(RondaService::class));
+        $this->expectException(SaldoInsuficienteException::class);
+        [$sala, $jugadores] = $this->mesa();
+        $jugadores[1]->update(['saldo_centavos' => 0]);
+        app(PresenciaService::class)->retirar($sala, $jugadores[1]);
+        app(PresenciaService::class)->reincorporar($sala, $jugadores[1]);
+    }
+
+    public function test_login_entrega_un_jwt_firmado_con_el_nombre_en_los_claims(): void
+    {
+        User::factory()->create(['name' => 'Ana', 'email' => 'ana@ruleta.test', 'password' => 'secreto123']);
+        $this->postJson('/api/login', ['email' => 'ana@ruleta.test', 'password' => 'otra-clave'])->assertUnauthorized();
+        $respuesta = $this->postJson('/api/login', ['email' => 'ana@ruleta.test', 'password' => 'secreto123'])
+            ->assertOk()->assertJsonPath('token_type', 'bearer')->assertJsonPath('usuario', 'Ana');
+        $partes = explode('.', $respuesta->json('access_token'));
+        $this->assertCount(3, $partes);
+        $claims = json_decode(base64_decode(strtr($partes[1], '-_', '+/')), true);
+        $this->assertSame('Ana', $claims['name']);
+        $this->assertArrayHasKey('exp', $claims);
+        $this->withToken($respuesta->json('access_token'))->getJson('/api/me')->assertOk()->assertJsonPath('name', 'Ana');
+    }
+
+    public function test_un_token_alterado_se_rechaza_con_401(): void
+    {
+        $ana = User::factory()->create(['name' => 'Ana']);
+        [$cabecera, $payload, $firma] = explode('.', JWTAuth::fromUser($ana));
+        $falso = json_decode(base64_decode(strtr($payload, '-_', '+/')), true);
+        $falso['sub'] = '999';
+        $alterado = $cabecera.'.'.rtrim(strtr(base64_encode(json_encode($falso)), '+/', '-_'), '=').'.'.$firma;
+        $this->app->forgetInstance('tymon.jwt');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($alterado)->getJson('/api/me')->assertUnauthorized();
+    }
+
+    public function test_registro_crea_cuenta_con_nombre_unico_y_logout_invalida_el_token(): void
+    {
+        $token = $this->postJson('/api/registro', ['name' => 'Pablo', 'email' => 'pablo@ruleta.test', 'password' => 'clave-segura'])
+            ->assertCreated()->json('access_token');
+        $this->postJson('/api/registro', ['name' => 'pablo', 'email' => 'otro@ruleta.test', 'password' => 'clave-segura'])->assertJsonValidationErrors('name');
+        $this->postJson('/api/registro', ['name' => 'Paul', 'email' => 'pablo@ruleta.test', 'password' => 'corta'])->assertJsonValidationErrors(['email', 'password']);
+        $this->withToken($token)->postJson('/api/logout')->assertOk();
+        $this->app->forgetInstance('tymon.jwt');
+        $this->app['auth']->forgetGuards();
+        $this->withToken($token)->getJson('/api/me')->assertUnauthorized();
+    }
+
+    public function test_la_identidad_sale_del_token_y_no_de_otro_jugador(): void
+    {
+        [$sala, $jugadores] = $this->mesa();
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
+        // Jugador 1 intenta cancelar la apuesta de Jugador 0 con su propio token: no es suya.
+        $apuesta = app(ApuestaService::class)->apostar($jugadores[0], $ronda->id, 'verde', 500);
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/apuestas/'.$apuesta->id.'/cancelar')->assertUnprocessable();
+        $this->assertDatabaseHas('apuestas', ['id' => $apuesta->id]);
     }
 }

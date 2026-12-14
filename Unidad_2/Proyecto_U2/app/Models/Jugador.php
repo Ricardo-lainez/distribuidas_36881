@@ -8,7 +8,7 @@ class Jugador extends Model
 {
     protected $table = 'jugadores';
 
-    protected $fillable = ['sala_id', 'nombre', 'saldo_centavos', 'listo', 'ultima_conexion', 'activo', 'expulsado'];
+    protected $fillable = ['sala_id', 'user_id', 'nombre', 'saldo_centavos', 'listo', 'ultima_conexion', 'activo', 'expulsado'];
 
     protected function casts(): array
     {

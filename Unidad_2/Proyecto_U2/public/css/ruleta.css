@@ -5,3 +5,5 @@
 @media(prefers-reduced-motion:reduce){.wheel{transition:none}}
 
 .lobby-section{margin-top:25px}.room-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:15px;margin-top:18px}.room-tile{border:1px solid var(--line);padding:18px;border-radius:12px;display:grid;gap:14px}.room-tile>span{font-size:12px;color:var(--muted)}.room-toolbar{display:flex;gap:12px;margin-bottom:20px;flex-wrap:wrap}.reservation{border-bottom:1px solid var(--line);padding:12px 0;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px}.reservation .button,.players .button{padding:6px 9px;font-size:10px;min-height:30px}.player-actions{display:flex;align-items:center;gap:8px}.players li{flex-wrap:wrap}.reservations{margin-top:15px}#fuera-sala p{margin:8px 0}html{scroll-behavior:smooth}
+
+.session{display:flex;gap:10px;align-items:center;font-size:12px;color:var(--muted)}.session .button{min-height:32px;padding:7px 11px;font-size:12px}.header-right{display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
