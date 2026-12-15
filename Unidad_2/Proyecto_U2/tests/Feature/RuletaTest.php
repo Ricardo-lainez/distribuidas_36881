@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Events\SalaActualizada;
 use App\Exceptions\ColorOcupadoException;
 use App\Exceptions\RuletaException;
+use App\Exceptions\SaldoInicialInvalidoException;
 use App\Exceptions\SaldoInsuficienteException;
 use App\Models\Jugador;
 use App\Models\Sala;
@@ -12,6 +13,7 @@ use App\Models\User;
 use App\Services\ApuestaService;
 use App\Services\PresenciaService;
 use App\Services\RondaService;
+use App\Services\SalaService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
@@ -419,6 +421,32 @@ class RuletaTest extends TestCase
         $jugadores[1]->update(['saldo_centavos' => 0]);
         app(PresenciaService::class)->retirar($sala, $jugadores[1]);
         app(PresenciaService::class)->reincorporar($sala, $jugadores[1]);
+    }
+
+    public function test_permiso_denegado_es_excepcion_propia_403_con_log(): void
+    {
+        $log = Log::spy();
+        $log->shouldReceive('channel')->andReturn($log);
+        [$sala, $jugadores] = $this->mesa();
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/iniciar')
+            ->assertForbidden()->assertJsonPath('message', 'Solo el administrador puede iniciar una ronda.');
+        Log::shouldHaveReceived('warning')->withArgs(fn ($mensaje, $contexto) => str_contains($mensaje, 'AccesoDenegadoException')
+            && $contexto['usuario'] === $jugadores[1]->user_id)->once();
+    }
+
+    public function test_crear_y_unirse_pasan_por_sala_service(): void
+    {
+        $this->assertInstanceOf(SalaService::class, app(SalaService::class));
+        $ana = User::factory()->create(['name' => 'Ana']);
+        $this->como($ana)->postJson('/api/salas', ['capacidad' => 4, 'duracion_segundos' => 30, 'monto' => '2'])
+            ->assertUnprocessable()->assertJsonValidationErrors('monto');
+        $this->assertSame(0, Sala::count());
+        $this->como($ana)->postJson('/api/salas/unirse', ['codigo' => 'NOEXIS'])
+            ->assertUnprocessable()->assertJsonPath('errors.codigo.0', 'No existe una sala con ese código.');
+        $sala = app(SalaService::class)->crear($ana, ['capacidad' => 2, 'duracion_segundos' => 30], 1000);
+        $this->assertSame($sala->administrador_id, $sala->jugadores()->value('id'));
+        $this->expectException(SaldoInicialInvalidoException::class);
+        app(SalaService::class)->unirse(User::factory()->create(['name' => 'Beto']), $sala, null);
     }
 
     public function test_login_entrega_un_jwt_firmado_con_el_nombre_en_los_claims(): void

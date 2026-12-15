@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Events\SalaActualizada;
+use App\Exceptions\AccesoDenegadoException;
 use App\Exceptions\ApuestaNoEncontradaException;
 use App\Exceptions\ColorInvalidoException;
 use App\Exceptions\ColorOcupadoException;
@@ -33,7 +34,9 @@ class ApuestaService
                 $ronda = Ronda::whereKey($rondaId)->where('sala_id', $jugador->sala_id)->lockForUpdate()->first();
                 $actual = Jugador::whereKey($jugador->id)->lockForUpdate()->firstOrFail();
 
-                abort_unless($actual->activo && ! $actual->expulsado, 403, 'Debes volver a entrar a la sala.');
+                if (! $actual->activo || $actual->expulsado) {
+                    throw new AccesoDenegadoException('Debes volver a entrar a la sala.');
+                }
 
                 if (! $ronda || $ronda->estado !== 'apostando' || now()->gte($ronda->cierra_en)) {
                     throw new RondaCerradaException;
@@ -81,7 +84,9 @@ class ApuestaService
                 throw new RondaCerradaException('Solo puedes cancelar antes del cierre de apuestas.');
             }
             $actual = Jugador::whereKey($jugador->id)->lockForUpdate()->firstOrFail();
-            abort_unless($actual->activo && ! $actual->expulsado, 403);
+            if (! $actual->activo || $actual->expulsado) {
+                throw new AccesoDenegadoException('Debes volver a entrar a la sala.');
+            }
             $actual->increment('saldo_centavos', $apuesta->monto_centavos);
             $apuesta->delete();
 

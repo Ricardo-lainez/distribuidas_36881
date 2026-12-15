@@ -122,10 +122,11 @@ Las bibliotecas están compiladas localmente en `public/js/sala.js` e `public/js
 - **ApuestaService**: registrar apuestas, cancelar y devolver montos antes del cierre, y recargar saldo simulado.
 - **RondaService**: iniciar y resolver rondas.
 - **PresenciaService**: plazas de la sala (inactividad, salida, expulsión, reingreso) y reasignación del administrador.
+- **SalaService**: crear la sala con su administrador (transacción), unirse, identificar al participante a partir del token, marcar "listo". Los controladores solo validan el formato de la petición y responden.
 
 Laravel crea los servicios desde su contenedor y los inyecta por constructor en los controladores y como parámetros en el comando `ruleta:resolver`; `RondaService` recibe `PresenciaService` de la misma forma. Nadie usa `new` para crear un servicio.
 
-**Excepciones propias.** Las reglas del juego que se rechazan lanzan clases de `app/Exceptions` que heredan de `RuletaException` (por ejemplo `ColorOcupadoException`, `SaldoInsuficienteException`, `JugadorExpulsadoException`). Cada una sabe registrarse (`report`) y responder (`render`): 422 con el mensaje en español para JSON, o volver al formulario con el error en HTML. Al lanzarse dentro de una transacción, PostgreSQL deshace todo lo hecho.
+**Excepciones propias.** Las reglas del juego que se rechazan lanzan clases de `app/Exceptions` que heredan de `RuletaException` (por ejemplo `ColorOcupadoException`, `SaldoInsuficienteException`, `SalaNoEncontradaException`, `AccesoDenegadoException`). Cada una sabe registrarse (`report`, con la ruta y el usuario del token) y responder (`render`): 422 con el mensaje en español para JSON (403 en `AccesoDenegadoException`, cuando falta permiso), o volver al formulario con el error en HTML. Al lanzarse dentro de una transacción, PostgreSQL deshace todo lo hecho.
 
 **Logs.** El canal `ruleta` (`config/logging.php`) escribe a diario en `storage/logs/ruleta-AAAA-MM-DD.log`: rondas iniciadas y resueltas, apuestas, rollbacks, recargas, salidas, expulsiones, retiros por inactividad, reglas rechazadas y fallos al avisar por WebSocket. Las pruebas escriben en `testing-ruleta-*.log` para no mezclarse. Para verlo en vivo:
 

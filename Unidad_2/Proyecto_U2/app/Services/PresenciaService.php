@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Events\SalaActualizada;
+use App\Exceptions\AccesoDenegadoException;
 use App\Exceptions\JugadorExpulsadoException;
 use App\Exceptions\SalaLlenaException;
 use App\Exceptions\SaldoInsuficienteException;
@@ -35,13 +36,23 @@ class PresenciaService
         }
     }
 
+    // Cada consulta de estado renueva la conexión del jugador presente.
+    public function latido(Jugador $jugador): void
+    {
+        if ($jugador->activo) {
+            $jugador->update(['ultima_conexion' => now()]);
+        }
+    }
+
     public function retirar(Sala $sala, Jugador $jugador, ?Jugador $administrador = null): void
     {
         DB::transaction(function () use ($sala, $jugador, $administrador) {
             $actual = Sala::whereKey($sala->id)->lockForUpdate()->firstOrFail();
-            abort_unless($jugador->sala_id === $actual->id, 403);
-            if ($administrador) {
-                abort_unless($administrador->id === $actual->administrador_id && $administrador->fresh()->activo && $administrador->id !== $jugador->id, 403);
+            if ($jugador->sala_id !== $actual->id) {
+                throw new AccesoDenegadoException('Ese jugador no pertenece a esta sala.');
+            }
+            if ($administrador && ($administrador->id !== $actual->administrador_id || ! $administrador->fresh()->activo || $administrador->id === $jugador->id)) {
+                throw new AccesoDenegadoException('Solo el administrador puede retirar a otro jugador.');
             }
             $jugador->update(['activo' => false, 'listo' => false, 'expulsado' => $administrador !== null]);
             $this->reasignarAdministrador($actual);
@@ -58,7 +69,9 @@ class PresenciaService
         DB::transaction(function () use ($sala, $jugador) {
             $actual = Sala::whereKey($sala->id)->lockForUpdate()->firstOrFail();
             $persona = Jugador::whereKey($jugador->id)->lockForUpdate()->firstOrFail();
-            abort_unless($persona->sala_id === $actual->id, 403);
+            if ($persona->sala_id !== $actual->id) {
+                throw new AccesoDenegadoException('No perteneces a esta sala.');
+            }
             if ($persona->expulsado) {
                 throw new JugadorExpulsadoException;
             }

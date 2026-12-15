@@ -1,0 +1,16 @@
+{
+    "$schema": "https://www.schemastore.org/package.json",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "esbuild resources/js/sala.js resources/js/inicio.js --bundle --minify --outdir=public/js",
+        "dev": "esbuild resources/js/sala.js resources/js/inicio.js --bundle --outdir=public/js --watch"
+    },
+    "devDependencies": {
+        "esbuild": "^0.28.1"
+    },
+    "dependencies": {
+        "laravel-echo": "^2.2.0",
+        "pusher-js": "^8.4.0"
+    }
+}

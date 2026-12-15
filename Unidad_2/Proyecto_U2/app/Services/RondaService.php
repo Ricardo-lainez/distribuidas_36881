@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Events\SalaActualizada;
+use App\Exceptions\AccesoDenegadoException;
 use App\Exceptions\JugadoresInsuficientesException;
 use App\Exceptions\JugadoresNoListosException;
 use App\Exceptions\RondaEnCursoException;
@@ -27,7 +28,7 @@ class RondaService
         $ronda = DB::transaction(function () use ($sala, $administrador) {
             $actual = Sala::whereKey($sala->id)->lockForUpdate()->firstOrFail();
             if ($actual->administrador_id !== $administrador->id || $administrador->sala_id !== $actual->id || ! $administrador->fresh()->activo) {
-                abort(403, 'Solo el administrador puede iniciar una ronda.');
+                throw new AccesoDenegadoException('Solo el administrador puede iniciar una ronda.');
             }
             if ($actual->rondas()->where('estado', 'apostando')->exists()) {
                 throw new RondaEnCursoException;

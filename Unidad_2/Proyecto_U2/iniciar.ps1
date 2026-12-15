@@ -18,4 +18,7 @@ if (-not (Select-String -LiteralPath '.env' -Pattern '^JWT_SECRET=.+' -Quiet)) {
 Invoke-Docker compose run --rm app php artisan migrate --force
 Invoke-Docker compose run --rm app php artisan db:seed --class=UserSeeder --force
 Invoke-Docker compose up -d --build
-Write-Host 'Ruleta lista: http://localhost:8000 (o el APP_PORT configurado en .env).'
+$puerto = (Select-String -LiteralPath '.env' -Pattern '^APP_PORT=(\d+)' | Select-Object -First 1).Matches.Groups[1].Value
+if (-not $puerto) { $puerto = '8000' }
+Write-Host "Ruleta lista: http://localhost:$puerto"
+Write-Host "En la LAN: http://<IP-de-esta-PC>:$puerto (ver la IP con ipconfig)"

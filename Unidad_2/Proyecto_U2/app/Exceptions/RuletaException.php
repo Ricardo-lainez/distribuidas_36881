@@ -18,6 +18,9 @@ abstract class RuletaException extends RuntimeException
 {
     protected string $campo = 'sala';
 
+    // 422 para reglas del juego; las de permisos (AccesoDenegadoException) usan 403.
+    protected int $estado = 422;
+
     public function __construct(string $mensaje, ?string $campo = null)
     {
         parent::__construct($mensaje);
@@ -37,6 +40,7 @@ abstract class RuletaException extends RuntimeException
             'campo' => $this->campo,
             'mensaje' => $this->getMessage(),
             'ruta' => request()?->path(),
+            'usuario' => auth('api')->id(),
         ]);
     }
 
@@ -46,7 +50,7 @@ abstract class RuletaException extends RuntimeException
             return response()->json([
                 'message' => $this->getMessage(),
                 'errors' => [$this->campo => [$this->getMessage()]],
-            ], 422);
+            ], $this->estado);
         }
 
         return back()->withInput($request->except('_token'))->withErrors([$this->campo => $this->getMessage()]);

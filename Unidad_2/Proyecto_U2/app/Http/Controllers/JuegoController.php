@@ -7,6 +7,7 @@ use App\Models\Sala;
 use App\Services\ApuestaService;
 use App\Services\PresenciaService;
 use App\Services\RondaService;
+use App\Services\SalaService;
 use Illuminate\Http\Request;
 
 class JuegoController extends Controller
@@ -16,6 +17,7 @@ class JuegoController extends Controller
         private RondaService $rondas,
         private ApuestaService $apuestas,
         private PresenciaService $presencia,
+        private SalaService $salas,
     ) {}
 
     public function iniciar(Request $request, Sala $sala)
@@ -43,14 +45,9 @@ class JuegoController extends Controller
     private function jugador(Request $request, Sala $sala, bool $requiereActivo = true): Jugador
     {
         $this->presencia->limpiarSala($sala);
-        // Identidad criptográfica: el usuario sale del JWT verificado por el guard "api".
-        $jugador = $sala->jugadores()->where('user_id', auth('api')->id())->first();
-        abort_unless($jugador, 403, 'No perteneces a esta sala.');
-        if ($requiereActivo) {
-            abort_unless($jugador->activo && ! $jugador->expulsado, 403, 'Debes volver a entrar a esta sala.');
-        }
 
-        return $jugador;
+        // Identidad criptográfica: el usuario sale del JWT verificado por el guard "api".
+        return $this->salas->participante($sala, auth('api')->id(), $requiereActivo);
     }
 
     public function cancelar(Request $request, Sala $sala, int $apuesta)
