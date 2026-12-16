@@ -32,6 +32,9 @@ class SalaService
         $opciones['tipo'] ??= 'casino';
         // Solo la ruleta casino usa saldo; premios y penitencias se juegan sin dinero.
         $centavos = $opciones['tipo'] === 'casino' ? $this->saldoInicial($centavos) : 0;
+        // Saldo igual: el monto del creador queda guardado como saldo inicial de todos.
+        $opciones['saldo_inicial_centavos'] = $opciones['tipo'] === 'casino' && ($opciones['saldo_igual'] ?? false) ? $centavos : null;
+        unset($opciones['saldo_igual']);
         $sala = DB::transaction(function () use ($opciones, $usuario, $centavos) {
             do {
                 $codigo = Str::upper(Str::random(6));
@@ -45,7 +48,7 @@ class SalaService
 
             return $sala;
         }, 3);
-        Log::channel('ruleta')->info('Sala creada', ['sala' => $sala->codigo, 'usuario' => $usuario->id, 'tipo' => $sala->tipo, 'publica' => $sala->publica]);
+        Log::channel('ruleta')->info('Sala creada', ['sala' => $sala->codigo, 'usuario' => $usuario->id, 'tipo' => $sala->tipo, 'publica' => $sala->publica, 'saldo_igual' => $sala->saldo_inicial_centavos]);
 
         return $sala;
     }
@@ -70,7 +73,8 @@ class SalaService
             return false;
         }
 
-        $centavos = $destino->ruleta()->usaDinero() ? $this->saldoInicial($centavos) : 0;
+        // Sin dinero: 0. Saldo igual: el que fijó el creador. Si no, el que escribe cada jugador.
+        $centavos = ! $destino->ruleta()->usaDinero() ? 0 : ($destino->saldo_inicial_centavos ?? $this->saldoInicial($centavos));
         $this->presencia->limpiarSala($destino);
         DB::transaction(function () use ($destino, $usuario, $centavos) {
             $sala = Sala::whereKey($destino->id)->lockForUpdate()->firstOrFail();

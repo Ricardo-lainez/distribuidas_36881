@@ -8,7 +8,9 @@ use Illuminate\Support\Collection;
 
 /**
  * Ruleta casino: 10 colores normales más plateado (cobra y paga ×2) y dorado (×3).
- * Varias apuestas por jugador, un dueño por color, premio = cargo × multiplicador.
+ * Hasta 3 colores por jugador y 2 personas por color. Quien acierta recupera lo
+ * descontado y gana ese mismo valor: $10 a un color normal gana $10, al plateado
+ * (descuenta $20) gana $20 y al dorado (descuenta $30) gana $30.
  */
 class RuletaCasino extends TipoRuleta
 {
@@ -27,9 +29,14 @@ class RuletaCasino extends TipoRuleta
         return true;
     }
 
+    public function maxPorColor(): int
+    {
+        return config('ruleta.max_por_color_casino');
+    }
+
     public function coloresPorJugador(): ?int
     {
-        return null;
+        return config('ruleta.colores_por_jugador_casino');
     }
 
     public function colores(): array
@@ -48,15 +55,14 @@ class RuletaCasino extends TipoRuleta
 
     public function liquidar(Ronda $ronda, string $ganador, Collection $acertadas): array
     {
-        $apuesta = $acertadas->first();
-        if (! $apuesta) {
-            return ['ganador' => null, 'premio_centavos' => 0];
+        // Cada acierto (pueden ser 2 personas) recupera lo descontado y gana el mismo valor.
+        // El cargo ya incluye el factor: $10 al dorado descuenta $30 y gana $30.
+        foreach ($acertadas as $apuesta) {
+            $ganancia = $apuesta->monto_centavos;
+            Jugador::whereKey($apuesta->jugador_id)->lockForUpdate()->firstOrFail()->increment('saldo_centavos', $apuesta->monto_centavos + $ganancia);
+            $apuesta->update(['premio_centavos' => $ganancia]);
         }
-        // El cargo ya incluye el factor, así el premio también sale doble o triple.
-        $premio = $apuesta->monto_centavos * config('ruleta.multiplicador');
-        Jugador::whereKey($apuesta->jugador_id)->lockForUpdate()->firstOrFail()->increment('saldo_centavos', $premio);
-        $apuesta->update(['premio_centavos' => $premio]);
 
-        return ['ganador' => $apuesta->jugador_id, 'premio_centavos' => $premio];
+        return ['ganadores' => $acertadas->pluck('jugador_id')->all(), 'premio_centavos' => (int) $acertadas->sum('premio_centavos')];
     }
 }

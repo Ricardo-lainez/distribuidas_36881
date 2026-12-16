@@ -44,9 +44,11 @@
                     <button type="button" class="type-option" data-tipo="premios" aria-pressed="false"><strong>Premios</strong><span class="small muted">4 a 10 colores</span></button>
                     <button type="button" class="type-option" data-tipo="penitencias" aria-pressed="false"><strong>Penitencias</strong><span class="small muted">4 a 12 colores</span></button>
                 </div></div>
-                <div id="monto-campo"><label for="monto">Saldo inicial simulado (USD)</label>
+                <div id="saldo-modo-campo"><label for="saldo-modo">Saldo de los jugadores</label>
+                <select id="saldo-modo"><option value="libre">Cada quien pone su saldo</option><option value="igual">Todos empiezan con el mismo saldo</option></select></div>
+                <div id="monto-campo"><label id="monto-etiqueta" for="monto">Saldo inicial simulado (USD)</label>
                 <input id="monto" type="number" min="5" max="1000000" step="0.01" value="100" required>
-                <p id="monto-ayuda" class="small muted" hidden>Solo se usa si la sala es de tipo casino.</p></div>
+                <p id="monto-ayuda" class="small muted" hidden>Solo se usa si la sala es casino y cada quien pone su saldo.</p></div>
                 <div id="textos-campo" hidden>
                     <label for="cantidad-colores" id="cantidad-label">Cantidad de colores</label>
                     <select id="cantidad-colores"></select>

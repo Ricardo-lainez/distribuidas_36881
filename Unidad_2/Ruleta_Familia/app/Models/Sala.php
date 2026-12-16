@@ -8,11 +8,11 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Sala extends Model
 {
-    protected $fillable = ['codigo', 'administrador_id', 'capacidad', 'duracion_segundos', 'publica', 'tipo', 'textos'];
+    protected $fillable = ['codigo', 'administrador_id', 'capacidad', 'duracion_segundos', 'publica', 'tipo', 'textos', 'saldo_inicial_centavos'];
 
     protected function casts(): array
     {
-        return ['publica' => 'boolean', 'textos' => 'array'];
+        return ['publica' => 'boolean', 'textos' => 'array', 'saldo_inicial_centavos' => 'integer'];
     }
 
     public function jugadores(): HasMany

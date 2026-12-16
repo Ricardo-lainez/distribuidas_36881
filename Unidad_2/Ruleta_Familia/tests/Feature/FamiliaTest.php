@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Events\SalaActualizada;
 use App\Models\Castigo;
 use App\Models\Jugador;
+use App\Models\Recarga;
 use App\Models\Sala;
 use App\Models\User;
 use App\Services\ApuestaService;
@@ -67,10 +68,54 @@ class FamiliaTest extends TestCase
         $this->assertSame(1000, $plateado->monto_centavos);
         $this->assertSame(8500, $jugadores[0]->fresh()->saldo_centavos);
         $this->assertSame(9000, $jugadores[1]->fresh()->saldo_centavos);
-        // $5 × 10 × 3 = $150 al acertar con dorado.
+        // $5 al dorado descuenta $15; al acertar recupera los $15 y gana $15.
         $tipo->liquidar($ronda, 'dorado', $ronda->apuestas()->where('color', 'dorado')->get());
-        $this->assertSame(15000, $dorado->fresh()->premio_centavos);
-        $this->assertSame(23500, $jugadores[0]->fresh()->saldo_centavos);
+        $this->assertSame(1500, $dorado->fresh()->premio_centavos);
+        $this->assertSame(11500, $jugadores[0]->fresh()->saldo_centavos);
+        $this->assertSame(9000, $jugadores[1]->fresh()->saldo_centavos);
+    }
+
+    public function test_casino_dos_personas_aciertan_el_mismo_color_y_cada_una_gana_lo_suyo(): void
+    {
+        [$sala, $jugadores] = $this->mesa('casino', 3);
+        $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
+        $primera = app(ApuestaService::class)->apostar($jugadores[0], $ronda->id, 'amarillo', 1000);
+        app(ApuestaService::class)->apostar($jugadores[1], $ronda->id, 'amarillo', 700);
+        // Si la primera cancela, su cupo queda libre para otra persona.
+        app(ApuestaService::class)->cancelar($jugadores[0], $primera->id);
+        app(ApuestaService::class)->apostar($jugadores[2], $ronda->id, 'amarillo', 1000);
+        $sala->ruleta()->liquidar($ronda, 'amarillo', $ronda->apuestas()->where('color', 'amarillo')->orderBy('cupo')->get());
+        // $7 apostados: recupera $7 y gana $7. $10 apostados: recupera $10 y gana $10.
+        $this->assertSame(10000, $jugadores[0]->fresh()->saldo_centavos);
+        $this->assertSame(10700, $jugadores[1]->fresh()->saldo_centavos);
+        $this->assertSame(11000, $jugadores[2]->fresh()->saldo_centavos);
+    }
+
+    public function test_recarga_en_casino_espera_la_aprobacion_del_administrador(): void
+    {
+        [, $jugadores] = $this->mesa('casino', 3);
+        [$admin, $luis, $beto] = $jugadores;
+        $this->como($luis)->postJson('/api/salas/FAM123/recargar', ['monto' => '20'])->assertOk();
+        $this->postJson('/api/salas/FAM123/recargar', ['monto' => '20'])->assertJsonValidationErrors(['monto' => 'esperando']);
+        $this->assertSame(10000, $luis->fresh()->saldo_centavos);
+        $recarga = Recarga::where('jugador_id', $luis->id)->sole();
+        $this->getJson('/api/salas/FAM123/estado')->assertJsonPath('mi_recarga.estado', 'pendiente')->assertJsonCount(0, 'recargas');
+        $this->como($admin)->getJson('/api/salas/FAM123/estado')->assertJsonPath('recargas.0.nombre', 'Familiar 1')->assertJsonPath('recargas.0.centavos', 2000);
+
+        // Otro jugador no puede aprobar; el administrador sí, y solo una vez.
+        $this->como($beto)->postJson("/api/salas/FAM123/recargas/{$recarga->id}/responder", ['aprobar' => true])->assertForbidden();
+        $this->como($admin)->postJson("/api/salas/FAM123/recargas/{$recarga->id}/responder", ['aprobar' => true])->assertOk();
+        $this->postJson("/api/salas/FAM123/recargas/{$recarga->id}/responder", ['aprobar' => true])->assertUnprocessable();
+        $this->assertSame(12000, $luis->fresh()->saldo_centavos);
+
+        // Una denegada no suma; la del administrador se aplica directo.
+        $this->como($beto)->postJson('/api/salas/FAM123/recargar', ['monto' => '50'])->assertOk();
+        $otra = Recarga::where('jugador_id', $beto->id)->sole();
+        $this->como($admin)->postJson("/api/salas/FAM123/recargas/{$otra->id}/responder", ['aprobar' => false])->assertOk();
+        $this->assertSame(10000, $beto->fresh()->saldo_centavos);
+        $this->assertSame('denegada', $otra->fresh()->estado);
+        $this->postJson('/api/salas/FAM123/recargar', ['monto' => '10'])->assertOk()->assertJsonPath('mensaje', 'Saldo simulado recargado.');
+        $this->assertSame(11000, $admin->fresh()->saldo_centavos);
     }
 
     public function test_casino_rechaza_dorado_si_el_triple_supera_el_saldo_y_el_rollback_devuelve_el_triple(): void
@@ -83,6 +128,26 @@ class FamiliaTest extends TestCase
         $this->assertSame(7000, $jugadores[0]->fresh()->saldo_centavos);
         app(ApuestaService::class)->cancelar($jugadores[0], $apuesta->id);
         $this->assertSame(10000, $jugadores[0]->fresh()->saldo_centavos);
+    }
+
+    public function test_casino_con_saldo_igual_todos_empiezan_con_el_saldo_del_creador(): void
+    {
+        [$ana, $luis, $beto] = [User::factory()->create(['name' => 'Ana']), User::factory()->create(['name' => 'Luis']), User::factory()->create(['name' => 'Beto'])];
+        $base = ['tipo' => 'casino', 'capacidad' => 4, 'duracion_segundos' => 30];
+        $igual = $this->como($ana)->postJson('/api/salas', [...$base, 'saldo_igual' => true, 'monto' => '50'])->assertCreated()->json('codigo');
+        // Luis no escribe saldo y Beto intenta poner otro: los dos reciben los $50 del creador.
+        $this->como($luis)->postJson('/api/salas/unirse', ['codigo' => $igual])->assertCreated();
+        $this->como($beto)->postJson('/api/salas/unirse', ['codigo' => $igual, 'monto' => '900'])->assertCreated();
+        $sala = Sala::where('codigo', $igual)->firstOrFail();
+        $this->assertSame([5000, 5000, 5000], $sala->jugadores()->orderBy('id')->pluck('saldo_centavos')->all());
+        $this->como($luis)->getJson("/api/salas/{$igual}/estado")->assertJsonPath('sala.saldo_igual', true)->assertJsonPath('sala.saldo_inicial_centavos', 5000);
+
+        // Modo libre (por defecto): cada quien pone el suyo y es obligatorio.
+        $libre = $this->como($ana)->postJson('/api/salas', [...$base, 'monto' => '50'])->assertCreated()->json('codigo');
+        $this->como($luis)->postJson('/api/salas/unirse', ['codigo' => $libre])->assertJsonValidationErrors('monto');
+        $this->como($luis)->postJson('/api/salas/unirse', ['codigo' => $libre, 'monto' => '20'])->assertCreated();
+        $this->assertSame(2000, Sala::where('codigo', $libre)->firstOrFail()->jugadores()->where('user_id', $luis->id)->value('saldo_centavos'));
+        $this->assertNull(Sala::where('codigo', $libre)->value('saldo_inicial_centavos'));
     }
 
     public function test_crear_sala_de_premios_valida_de_4_a_10_premios_y_no_pide_saldo(): void

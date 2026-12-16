@@ -71,8 +71,10 @@ function textoResultado(ronda) {
     const tipo = estado.sala.tipo;
     let texto;
     if (tipo === 'casino') {
-        const ganador = ronda.apuestas.find((a) => a.color === ronda.color_ganador);
-        texto = `Salió ${color.nombre}${color.factor > 1 ? ` (×${color.factor})` : ''}. ${ganador ? `${ganador.nombre} recibe ${dinero(ganador.premio_centavos)}.` : 'Nadie apostó por ese color. No hay ganador en esta ronda.'}`;
+        const ganadores = ronda.apuestas.filter((a) => a.color === ronda.color_ganador);
+        texto = `Salió ${color.nombre}${color.factor > 1 ? ` (×${color.factor})` : ''}. ${ganadores.length
+            ? ganadores.map((a) => `${a.nombre} gana ${dinero(a.premio_centavos)}`).join(' y ') + ' y recupera lo apostado.'
+            : 'Nadie apostó por ese color. No hay ganador en esta ronda.'}`;
     } else if (tipo === 'premios') {
         texto = `Salió ${color.nombre}: «${ronda.resultado_texto}». ${acertaron.length ? `¡${acertaron[0]} gana el premio!` : 'Nadie eligió ese color; el premio queda para la próxima.'}`;
     } else if (ronda.color_ganador === 'dorado') {
@@ -115,7 +117,10 @@ function pintar() {
     el('volver').disabled = ocupado || sinSaldo();
     el('salir').disabled = !yo.activo || ocupado;
     el('recargar').disabled = ocupado;
-    el('saldo-ayuda').textContent = yo.saldo_centavos < 500 ? 'Saldo insuficiente. Puedes recargar aquí, incluso si ya saliste o el administrador te retiró.' : 'Esta recarga usa únicamente dinero simulado. Recargar no reserva una plaza.';
+    el('saldo-ayuda').textContent = yo.administrador ? 'Como administrador, tu recarga se aplica al instante. Solo es dinero simulado.'
+        : yo.saldo_centavos < 500 ? 'Saldo insuficiente. Pide una recarga; el administrador debe aprobarla.' : 'Pide una recarga de dinero simulado; el administrador la aprueba o la deniega.';
+    el('recargar').textContent = yo.administrador ? 'Recargar' : 'Pedir recarga';
+    pintarRecargas();
     if (ronda?.id !== rondaMostrada) {
         seleccionado = null; animando = false; clearTimeout(animationTimer);
         el('resultado').style.border = '';
@@ -150,7 +155,7 @@ function pintar() {
         el('resultado').textContent = 'Comparte el código. Desde dos jugadores, el administrador puede iniciar cuando los presentes estén listos.';
     } else if (ronda.estado === 'apostando') {
         el('fase').textContent = 'APUESTAS ABIERTAS';
-        el('resultado').textContent = sala.tipo === 'casino' ? 'Reserva colores libres antes del cierre. Puedes cancelar cada apuesta con Rollback mientras quede tiempo.'
+        el('resultado').textContent = sala.tipo === 'casino' ? `Elige hasta ${sala.colores_por_jugador} colores antes del cierre (hasta ${sala.max_por_color} personas por color). Puedes cancelar cada apuesta con Rollback mientras quede tiempo.`
             : `Elige tu color antes del cierre${sala.max_por_color > 1 ? ` (hasta ${sala.max_por_color} personas por color)` : ''}. Puedes cambiarlo con Rollback mientras quede tiempo.`;
         vistos.add(`activa-${ronda.id}`);
     } else if (!vistos.has(`resultado-${ronda.id}`)) {
@@ -158,12 +163,12 @@ function pintar() {
     } else if (!animando) textoResultado(ronda);
     const propias = ronda?.apuestas.filter(a => a.jugador_id === yo.id) || [];
     el('mi-apuesta').hidden = !propias.length;
-    el('mi-apuesta').textContent = conDinero() ? `Tus colores: ${propias.length} · Apostado: ${dinero(propias.reduce((s,a)=>s+a.monto_centavos,0))}`
+    el('mi-apuesta').textContent = conDinero() ? `Tus colores: ${propias.length} de ${sala.colores_por_jugador} · Apostado: ${dinero(propias.reduce((s,a)=>s+a.monto_centavos,0))}`
         : `Tu color: ${propias.map((a) => colorDe(a.color).nombre).join(', ')}${propias[0] && colorDe(propias[0].color).texto ? ` · «${colorDe(propias[0].color).texto}»` : ''}`;
     el('reservas').replaceChildren(...(ronda?.apuestas || []).map(a => {
         const fila = document.createElement('div'); fila.className = 'reservation';
         const texto = document.createElement('span');
-        texto.textContent = conDinero() ? `${colorDe(a.color).nombre}: ${a.nombre} · ${dinero(a.monto_centavos)}${a.premio_centavos ? ' · Premio '+dinero(a.premio_centavos) : ''}` : `${colorDe(a.color).nombre}: ${a.nombre}`;
+        texto.textContent = conDinero() ? `${colorDe(a.color).nombre}: ${a.nombre} · ${dinero(a.monto_centavos)}${a.premio_centavos ? ' · Ganó '+dinero(a.premio_centavos) : ''}` : `${colorDe(a.color).nombre}: ${a.nombre}`;
         fila.append(texto);
         if (a.jugador_id === yo.id && yo.activo && ronda.estado === 'apostando' && restante() > 0) {
             const cancelar = document.createElement('button'); cancelar.type='button'; cancelar.className='button subtle'; cancelar.textContent='Rollback'; cancelar.dataset.rollback='true'; cancelar.disabled=ocupado;
@@ -181,6 +186,28 @@ function pintar() {
     pintarAcciones(); reloj();
 }
 
+// Casino: el administrador aprueba o deniega las recargas; cada jugador ve el estado de la suya.
+function pintarRecargas() {
+    const {yo, recargas = [], mi_recarga: mia} = estado;
+    const textos = {pendiente: 'espera la aprobación del administrador', denegada: 'fue denegada por el administrador', aprobada: 'fue aprobada'};
+    el('recarga-estado').hidden = !mia || yo.administrador;
+    if (mia) {
+        el('recarga-estado').textContent = `Tu recarga de ${dinero(mia.centavos)} ${textos[mia.estado]}.`;
+        el('recarga-estado').classList.toggle('error', mia.estado === 'denegada');
+    }
+    el('recargas-admin').hidden = !yo.administrador || !recargas.length;
+    el('recargas-lista').replaceChildren(...recargas.map((r) => {
+        const item = document.createElement('li');
+        const texto = document.createElement('span'); texto.textContent = `${r.nombre} pide ${dinero(r.centavos)}`;
+        const aprobar = document.createElement('button'); aprobar.type = 'button'; aprobar.className = 'button primary'; aprobar.textContent = 'Aprobar'; aprobar.disabled = ocupado;
+        aprobar.onclick = () => accion(`recargas/${r.id}/responder`, {aprobar: true});
+        const denegar = document.createElement('button'); denegar.type = 'button'; denegar.className = 'button subtle'; denegar.textContent = 'Denegar'; denegar.disabled = ocupado;
+        denegar.onclick = () => accion(`recargas/${r.id}/responder`, {aprobar: false});
+        const botones = document.createElement('span'); botones.className = 'player-actions'; botones.append(aprobar, denegar);
+        item.append(texto, botones); return item;
+    }));
+}
+
 function pintarColores() {
     el('colores').replaceChildren(...colores().map((color) => {
         const reservas = estado.ronda?.apuestas.filter((a) => a.color === color.id) || [];
@@ -195,9 +222,10 @@ function pintarColores() {
         const dot = document.createElement('span'); dot.className = 'dot';
         const texto = document.createElement('span'); texto.textContent = `${color.nombre}${lleno ? ' ✓' : ''}`;
         boton.append(dot, texto);
-        if (color.factor > 1 || estado.sala.max_por_color > 1) {
+        const marcas = [...(color.factor > 1 ? [`×${color.factor}`] : []), ...(estado.sala.max_por_color > 1 ? [`${reservas.length}/${estado.sala.max_por_color}`] : [])];
+        if (marcas.length) {
             const extra = document.createElement('small');
-            extra.textContent = color.factor > 1 ? `×${color.factor}` : `${reservas.length}/${estado.sala.max_por_color}`;
+            extra.textContent = marcas.join(' · ');
             boton.append(extra);
         }
         boton.onclick = () => { seleccionado = color.id; pintarColores(); pintarAcciones(); };
@@ -226,7 +254,7 @@ function pintarAcciones() {
     const elegido = seleccionado ? colorDe(seleccionado) : null;
     const cargo = elegido && conDinero() ? Math.round(Number(el('apuesta-monto').value || 0) * 100) * elegido.factor : 0;
     el('apostar').textContent = ocupado ? 'Procesando…' : !activa ? 'Esperando inicio de ronda' : restante() <= 0 ? 'Apuestas cerradas' : !elegido ? 'Selecciona un color'
-        : !conDinero() ? `Elegir ${elegido.nombre}` : elegido.factor > 1 ? `Apostar al ${elegido.nombre} (descuenta ${dinero(cargo)})` : `Apostar al ${elegido.nombre}`;
+        : !conDinero() ? `Elegir ${elegido.nombre}` : `Apostar ${dinero(cargo)} al ${elegido.nombre}`;
     pintarVenganza();
 }
 
@@ -277,13 +305,14 @@ function pintarTipo() {
     el('apuesta-monto').required = sala.usa_dinero;
     el('apuesta-titulo').textContent = sala.usa_dinero ? 'Tu apuesta' : 'Tu color';
     el('apuesta-ayuda').textContent = {
-        casino: 'Puedes reservar varios colores, cada uno con su monto y un único dueño. Plateado descuenta el doble y Dorado el triple de tu apuesta.',
+        casino: `Puedes elegir hasta ${sala.colores_por_jugador} colores, cada uno con su monto; hasta ${sala.max_por_color} personas por color. Plateado descuenta el doble y Dorado el triple de tu apuesta.`,
         premios: 'Elige un solo color. Cada color tiene un único dueño, así que solo puede haber un ganador por ronda.',
         penitencias: `Elige un solo color. Hasta ${sala.max_por_color} personas pueden compartir un color. Dorado da un pase de venganza.`,
     }[sala.tipo];
     const probabilidad = `${Math.round(1000 / sala.colores.length) / 10} %`;
     el('regla-texto').textContent = sala.tipo === 'casino'
-        ? `Si aciertas, recibes ${sala.multiplicador}× lo descontado: Plateado paga el doble y Dorado el triple. Cada color: ${probabilidad}.`
+        ? `Si aciertas, recuperas lo apostado y ganas el mismo valor: $10 a un color normal gana $10, al Plateado gana $20 y al Dorado gana $30. Cada color: ${probabilidad}.`
+            + (sala.saldo_igual ? ` Todos empezaron con ${dinero(sala.saldo_inicial_centavos)}.` : '')
         : `Cada color tiene la misma probabilidad: ${probabilidad}.`;
 }
 
@@ -354,10 +383,10 @@ function pintarVenganza(forzar = false) {
     el('usar-pase').textContent = !objetivos.length ? (cobrar ? 'No hay a quién cobrar' : 'Nadie tiene penitencias pendientes') : cobrar ? 'Cobrar penitencia' : 'Salvar';
 }
 
-async function accion(ruta, datos) {
+async function accion(ruta, datos, alConfirmar = null) {
     if (ocupado) return;
     ocupado = true; pintarAcciones(); pintarColores();
-    try { const respuesta = await peticion(ruta, datos); aviso(respuesta.mensaje); }
+    try { const respuesta = await peticion(ruta, datos); aviso(respuesta.mensaje); alConfirmar?.(); }
     catch (error) { aviso(error.name === 'TimeoutError' || error.name === 'TypeError' ? 'Conexión interrumpida. Actualizaremos el estado para comprobar si se guardó tu operación.' : error.message, true); }
     finally { ocupado = false; await actualizar(); pintarAcciones(); pintarColores(); }
 }
@@ -372,7 +401,12 @@ el('iniciar').onclick = () => accion('iniciar', {});
 el('maximo').onclick = () => { el('apuesta-monto').value = (estado.yo.saldo_centavos / 100).toFixed(2); };
 el('apuesta-form').onsubmit = (event) => {
     event.preventDefault();
-    if (seleccionado && estado?.ronda) accion('apuestas', {ronda_id: estado.ronda.id, color: seleccionado, ...(conDinero() ? {monto: el('apuesta-monto').value} : {})});
+    if (!seleccionado || !estado?.ronda) return;
+    const monto = el('apuesta-monto').value;
+    // Apostar todo el saldo se confirma: evita perderlo por tocar "Apostar todo" sin querer.
+    if (conDinero() && Math.round(Number(monto) * 100) * colorDe(seleccionado).factor >= estado.yo.saldo_centavos
+        && !confirm(`Vas a apostar todo tu saldo (${dinero(estado.yo.saldo_centavos)}). ¿Continuar?`)) return;
+    accion('apuestas', {ronda_id: estado.ronda.id, color: seleccionado, ...(conDinero() ? {monto} : {})}, () => { el('apuesta-monto').value = '5'; });
 };
 el('apuesta-monto').oninput = () => pintarAcciones();
 el('venganza-accion').onchange = () => pintarVenganza(true);

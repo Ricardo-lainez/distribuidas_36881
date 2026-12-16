@@ -7,7 +7,6 @@ use App\Exceptions\AccesoDenegadoException;
 use App\Exceptions\ApuestaNoEncontradaException;
 use App\Exceptions\ColorInvalidoException;
 use App\Exceptions\ColorOcupadoException;
-use App\Exceptions\RecargaInvalidaException;
 use App\Exceptions\RondaCerradaException;
 use App\Exceptions\SaldoInsuficienteException;
 use App\Exceptions\UnColorPorRondaException;
@@ -53,11 +52,15 @@ class ApuestaService
                         ? 'Ese color descuenta '.($cargo / $centavos).' veces tu apuesta y no te alcanza el saldo.'
                         : 'La apuesta mínima es $5 y no puede superar tu saldo.', 'monto');
                 }
+                if ($ronda->apuestas()->where('jugador_id', $actual->id)->where('color', $color)->exists()) {
+                    throw new ColorOcupadoException('Ya elegiste ese color en esta ronda.');
+                }
                 $limite = $tipo->coloresPorJugador();
                 if ($limite !== null && $ronda->apuestas()->where('jugador_id', $actual->id)->count() >= $limite) {
-                    throw new UnColorPorRondaException;
+                    throw new UnColorPorRondaException($limite > 1 ? "Puedes elegir hasta {$limite} colores por ronda." : 'Solo puedes elegir un color por ronda en esta ruleta.');
                 }
-                $ocupados = $ronda->apuestas()->where('color', $color)->count();
+                $cupos = $ronda->apuestas()->where('color', $color)->pluck('cupo')->all();
+                $ocupados = count($cupos);
                 if ($ocupados >= $tipo->maxPorColor()) {
                     throw new ColorOcupadoException($tipo->maxPorColor() > 1
                         ? 'Ese color ya tiene '.$tipo->maxPorColor().' personas. Elige otro.'
@@ -72,7 +75,8 @@ class ApuestaService
                     'jugador_id' => $actual->id,
                     'color' => $color,
                     'monto_centavos' => $cargo,
-                    'cupo' => $ocupados + 1,
+                    // Primer cupo libre: si alguien canceló el cupo 1, el siguiente lo reutiliza.
+                    'cupo' => min(array_diff(range(1, $tipo->maxPorColor()), $cupos)),
                 ]);
             }, 3);
         } catch (UniqueConstraintViolationException) {
@@ -111,26 +115,6 @@ class ApuestaService
 
         $codigo = Sala::findOrFail($jugador->sala_id)->codigo;
         Log::channel('ruleta')->info('Rollback de apuesta', ['sala' => $codigo, 'jugador' => $jugador->id, 'color' => $apuesta->color, 'centavos' => $apuesta->monto_centavos]);
-        SalaActualizada::notificar($codigo);
-    }
-
-    public function recargar(Jugador $jugador, int $centavos): void
-    {
-        DB::transaction(function () use ($jugador, $centavos) {
-            $sala = Sala::whereKey($jugador->sala_id)->lockForUpdate()->firstOrFail();
-            if (! $sala->ruleta()->usaDinero()) {
-                throw new RecargaInvalidaException('Esta ruleta se juega sin dinero.');
-            }
-            $actual = Jugador::whereKey($jugador->id)->lockForUpdate()->firstOrFail();
-            // Recargar no ocupa una plaza ni permite apostar: el reingreso se valida aparte.
-            if ($centavos < config('ruleta.minimo_centavos') || $actual->saldo_centavos + $centavos > config('ruleta.saldo_maximo_centavos')) {
-                throw new RecargaInvalidaException;
-            }
-            $actual->increment('saldo_centavos', $centavos);
-        }, 3);
-
-        $codigo = Sala::findOrFail($jugador->sala_id)->codigo;
-        Log::channel('ruleta')->info('Recarga simulada', ['sala' => $codigo, 'jugador' => $jugador->id, 'centavos' => $centavos]);
         SalaActualizada::notificar($codigo);
     }
 }

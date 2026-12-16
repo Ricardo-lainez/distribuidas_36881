@@ -9,3 +9,9 @@
 .session{display:flex;gap:10px;align-items:center;font-size:12px;color:var(--muted)}.session .button{min-height:32px;padding:7px 11px;font-size:12px}.header-right{display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
 
 .prize-list{list-style:none;padding:0;margin:14px 0 0;display:grid;gap:8px}.prize-list li{display:flex;gap:10px;align-items:center;font-size:13px;padding:8px 10px;border:1px solid var(--line);border-radius:9px}.prize-list li.won{border-color:var(--accent);background:#31432b}.prize-list .dot{flex:none;width:16px;height:16px;border-radius:50%;background:var(--color);border:1px solid #ffffff40}textarea{width:100%;background:#101c18;border:1px solid #3b4f42;border-radius:9px;padding:12px;color:var(--text);font:inherit;resize:vertical}.castigo-salvado,.castigo-cumplido{opacity:.6;text-decoration:line-through}.color-option small{font-size:9px;color:var(--muted)}.type-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.type-option{background:#102018;border:1px solid var(--line);border-radius:10px;padding:12px 8px;color:var(--text);font-size:12px;display:grid;gap:4px;text-align:center}.type-option strong{font-size:13px}.type-option.selected{border-color:var(--accent);background:#31432b;box-shadow:0 0 0 1px var(--accent)}.text-list{display:grid;gap:6px;margin-top:10px}.text-row{display:flex;gap:8px;align-items:center}.text-row .dot{flex:none;width:18px;height:18px;border-radius:50%;background:var(--color);border:1px solid #ffffff40}.text-row input{padding:9px 10px}
+
+/* Recargas por aprobar (panel del administrador) */
+.recharge-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.recharge-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+#recargas-admin h3 { margin: 16px 0 0; }
+#recarga-estado.error { color: var(--danger, #c0392b); }

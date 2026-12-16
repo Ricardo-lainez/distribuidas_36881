@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Jugador;
+use App\Models\Recarga;
 use App\Models\Sala;
 use App\Services\PresenciaService;
 use App\Services\SalaService;
@@ -46,6 +47,8 @@ class SalaController extends Controller
             'capacidad' => ['required', 'integer', 'between:2,'.config('ruleta.capacidad_maxima')],
             'duracion_segundos' => ['required', 'integer', 'in:15,30,45,60'],
             'publica' => ['sometimes', 'boolean'],
+            // Casino: true = todos empiezan con el saldo del creador; false = cada quien pone el suyo.
+            'saldo_igual' => ['sometimes', 'boolean'],
         ], ['tipo.in' => 'Elige un tipo de ruleta válido.']);
         $opciones['textos'] = $this->textos($request, $opciones['tipo'] ?? 'casino');
         $sala = $this->salas->crear(auth('api')->user(), $opciones, $this->centavos($request));
@@ -80,6 +83,8 @@ class SalaController extends Controller
         $ronda = $sala->rondas()->latest('numero')->with('apuestas.jugador')->first();
         $jugadores = $sala->jugadores()->where('activo', true)->orderBy('id')->get();
         $tipo = $sala->ruleta();
+        $esAdmin = $sala->administrador_id === $jugador->id;
+        $recargas = Recarga::where('sala_id', $sala->id)->with('jugador:id,nombre')->latest('id');
         $castigos = $sala->castigos()->with(['jugador:id,nombre', 'aplicadoPor:id,nombre', 'ronda:id,numero'])->latest('id')->limit(20)->get();
 
         return response()->json([
@@ -88,7 +93,8 @@ class SalaController extends Controller
                 'codigo' => $sala->codigo, 'capacidad' => $sala->capacidad, 'duracion' => $sala->duracion_segundos, 'publica' => $sala->publica,
                 'tipo' => $tipo->clave(), 'tipo_nombre' => $tipo->nombre(), 'usa_dinero' => $tipo->usaDinero(),
                 'max_por_color' => $tipo->maxPorColor(), 'colores_por_jugador' => $tipo->coloresPorJugador(),
-                'colores' => $tipo->colores(), 'multiplicador' => config('ruleta.multiplicador'),
+                'colores' => $tipo->colores(),
+                'saldo_igual' => $sala->saldo_inicial_centavos !== null, 'saldo_inicial_centavos' => $sala->saldo_inicial_centavos,
             ],
             'yo' => ['id' => $jugador->id, 'nombre' => $jugador->nombre, 'saldo_centavos' => $jugador->saldo_centavos, 'listo' => $jugador->listo, 'administrador' => $sala->administrador_id === $jugador->id, 'activo' => $jugador->activo, 'expulsado' => $jugador->expulsado, 'pases_venganza' => $jugador->pases_venganza],
             'jugadores' => $jugadores->map(fn ($item) => [
@@ -109,6 +115,11 @@ class SalaController extends Controller
                 ]),
             ] : null,
             'historial' => $sala->rondas()->where('estado', 'resuelta')->latest('numero')->limit(8)->get(['numero', 'color_ganador', 'resultado_texto']),
+            // Recargas: el administrador ve las pendientes; cada jugador, su última solicitud.
+            'recargas' => $esAdmin ? (clone $recargas)->where('estado', 'pendiente')->get()->map(fn ($r) => [
+                'id' => $r->id, 'jugador_id' => $r->jugador_id, 'nombre' => $r->jugador->nombre, 'centavos' => $r->centavos,
+            ]) : [],
+            'mi_recarga' => (clone $recargas)->where('jugador_id', $jugador->id)->first()?->only(['id', 'centavos', 'estado']),
             'castigos' => $castigos->map(fn ($castigo) => [
                 'id' => $castigo->id, 'jugador_id' => $castigo->jugador_id, 'nombre' => $castigo->jugador->nombre,
                 'texto' => $castigo->texto, 'origen' => $castigo->origen, 'estado' => $castigo->estado,

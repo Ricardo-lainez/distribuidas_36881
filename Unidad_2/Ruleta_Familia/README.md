@@ -13,9 +13,11 @@ Quien crea la sala elige el tipo:
 
 | Tipo | Colores | Quién elige | Resultado |
 |---|---|---|---|
-| **Casino** | 10 normales + **Plateado** + **Dorado** (12) | Varios colores por persona, un dueño por color, con saldo simulado | Acierto = 10× lo descontado. Plateado descuenta el **doble** de la apuesta y paga el doble; Dorado descuenta el **triple** y paga el triple. Ej.: $5 al dorado descuenta $15 y si gana paga $150. |
+| **Casino** | 10 normales + **Plateado** + **Dorado** (12) | Hasta **3 colores por persona** y **2 personas por color**, con saldo simulado | Quien acierta recupera lo apostado y **gana el mismo valor**. Plateado descuenta el **doble** y gana el doble; Dorado descuenta el **triple** y gana el triple. Ej.: $10 al dorado descuenta $30 y si sale gana $30 (recibe $60). |
 | **Premios** | De 4 a 10, cada uno con un premio escrito por el creador | **Un color por persona** y un dueño por color, sin dinero | Quien tenga el color que sale gana ese premio: solo puede haber **un ganador**. |
 | **Penitencias** | De 4 a 12: hasta 11 penitencias + **Dorado** | Un color por persona, **hasta 3 personas por color**, sin dinero | Todos los del color que sale reciben esa penitencia. Si sale Dorado, cada uno gana un **pase de venganza**. |
+
+En casino, el creador elige el **saldo de los jugadores**: *cada quien pone su saldo* (cada persona lo escribe al unirse) o *todos empiezan con el mismo saldo* (el monto del creador se guarda en `salas.saldo_inicial_centavos` y se asigna a cada jugador nuevo, aunque envíe otro).
 
 - Las penitencias vienen **sugeridas** (imitar a un animal, cantar un coro, contar un chiste, sentadillas, trabalenguas…) y el creador las edita antes de crear la sala. También hay premios sugeridos.
 - **Pase de venganza**: entre rondas, quien tenga un pase puede **cobrar** una penitencia a otro jugador (eligiéndola o al azar) o **salvar** a alguien de su penitencia pendiente. Cada uso gasta un pase.
@@ -84,6 +86,7 @@ Rutas de la API:
 | POST | /api/salas, /api/salas/unirse | Crear o unirse |
 | GET | /api/salas/{codigo}/estado | Estado autorizado |
 | POST | /api/salas/{codigo}/listo, volver, salir, iniciar, recargar | Acciones de sala |
+| POST | /api/salas/{codigo}/recargas/{id}/responder | El administrador aprueba (`aprobar: true`) o deniega una recarga |
 | POST | /api/salas/{codigo}/apuestas, apuestas/{id}/cancelar | Apostar y rollback |
 | POST | /api/salas/{codigo}/jugadores/{id}/quitar | Expulsar (administrador) |
 
@@ -107,9 +110,9 @@ Rutas de la API:
 - Cada apuesta cuesta al menos $5 y no puede superar el saldo disponible. No hay cobro adicional por giro.
 - En la lista de apuestas se muestra el dueño y monto de cada color. Cada apuesta propia tiene un botón **Rollback**: cancela esa apuesta, devuelve exactamente su monto y libera el color. Solo funciona antes del cierre; no deshace rondas ya resueltas.
 - Los plazos los valida el servidor. Scheduler resuelve las rondas vencidas y selecciona un solo color.
-- El ganador recibe 10× el monto apostado al color ganador, incluida su devolución. Las otras apuestas pierden, incluso si son del mismo jugador. Si nadie eligió el color, no hay premio.
-- Al quedarse con menos de $5, el jugador puede **recargar saldo simulado o salir**. El grupo no puede iniciar otra ronda mientras ese participante siga dentro sin saldo suficiente.
-- La recarga mínima es $5 y no puede dejar el saldo por encima de $1.000.000. Los premios mantienen la regla del multiplicador configurado.
+- Quien acierta recupera lo apostado y gana ese mismo valor (si 2 personas eligieron el color, ganan las dos). Las otras apuestas pierden, incluso si son del mismo jugador. Si nadie eligió el color, no hay premio.
+- Al quedarse con menos de $5, el jugador puede **pedir una recarga de saldo simulado o salir**. El grupo no puede iniciar otra ronda mientras ese participante siga dentro sin saldo suficiente.
+- **Las recargas las aprueba el administrador**: el jugador la pide, el administrador ve la solicitud con **Aprobar** o **Denegar**, y solo al aprobarla se suma el saldo (tabla `recargas`, `RecargaService`). La recarga del propio administrador se aplica directo. Mínimo $5, sin superar $1.000.000 de saldo, y una solicitud pendiente a la vez.
 
 ## Salas públicas, privadas y recientes
 
@@ -148,7 +151,8 @@ Las bibliotecas están compiladas localmente en `public/js/sala.js` e `public/js
 
 `app/Services` tiene tres clases, cada una con una sola responsabilidad:
 
-- **ApuestaService**: registrar apuestas, cancelar y devolver montos antes del cierre, y recargar saldo simulado.
+- **ApuestaService**: registrar apuestas (límite de colores por persona y de personas por color) y cancelar con devolución antes del cierre.
+- **RecargaService**: pedir recargas y aprobarlas o denegarlas (solo el administrador), cada una en su transacción.
 - **RondaService**: iniciar y resolver rondas.
 - **PresenciaService**: plazas de la sala (inactividad, salida, expulsión, reingreso) y reasignación del administrador.
 - **SalaService**: crear la sala con su administrador (transacción), unirse, identificar al participante a partir del token, marcar "listo", y la edición de premios/penitencias del administrador. Los controladores solo validan el formato de la petición y responden.

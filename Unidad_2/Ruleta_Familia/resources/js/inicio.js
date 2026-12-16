@@ -57,6 +57,10 @@ function pintarFormulario() {
     el('monto-campo').hidden = !unirse && tipo !== 'casino';
     el('monto').required = !unirse && tipo === 'casino';
     el('monto-ayuda').hidden = !unirse;
+    // Saldo igual: el monto del creador será el saldo inicial de todos.
+    el('saldo-modo-campo').hidden = unirse || tipo !== 'casino';
+    el('monto-etiqueta').textContent = !unirse && tipo === 'casino' && el('saldo-modo').value === 'igual'
+        ? 'Saldo inicial para todos (USD)' : 'Tu saldo inicial simulado (USD)';
     if (!conTextos) return;
     const [min, max] = rangos[tipo];
     const previo = Number(el('cantidad-colores').value) || (tipo === 'premios' ? 6 : 8);
@@ -92,6 +96,7 @@ function pintarTextos() {
 
 document.querySelectorAll('.type-option').forEach((b) => { b.onclick = () => elegirTipo(b.dataset.tipo); });
 el('cantidad-colores').onchange = () => pintarTextos();
+el('saldo-modo').onchange = () => pintarFormulario();
 
 function modoIngreso(esUnirse) {
     unirse = esUnirse;
@@ -186,6 +191,7 @@ el('ingreso').addEventListener('submit', async (event) => {
             datos.codigo = el('codigo').value;
         } else {
             Object.assign(datos, {tipo, capacidad: Number(el('capacidad').value), duracion_segundos: Number(el('duracion').value), publica: el('publica').value === '1'});
+            if (tipo === 'casino') datos.saldo_igual = el('saldo-modo').value === 'igual';
             if (tipo !== 'casino') datos.textos = [...el('textos-lista').querySelectorAll('input')].map((input) => input.value.trim());
         }
         const respuesta = await api(unirse ? 'salas/unirse' : 'salas', datos);

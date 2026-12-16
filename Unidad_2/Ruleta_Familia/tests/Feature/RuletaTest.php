@@ -8,6 +8,7 @@ use App\Exceptions\RuletaException;
 use App\Exceptions\SaldoInicialInvalidoException;
 use App\Exceptions\SaldoInsuficienteException;
 use App\Models\Jugador;
+use App\Models\Recarga;
 use App\Models\Sala;
 use App\Models\User;
 use App\Services\ApuestaService;
@@ -117,17 +118,21 @@ class RuletaTest extends TestCase
         $this->como($jugadores[0])->postJson('/api/salas/ABC123/iniciar')->assertOk();
     }
 
-    public function test_color_exclusivo_y_varias_apuestas_por_jugador(): void
+    public function test_hasta_dos_personas_por_color_y_varias_apuestas_por_jugador(): void
     {
-        [$sala, $jugadores] = $this->mesa();
+        [$sala, $jugadores] = $this->mesa(3);
         $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
         $datos = ['ronda_id' => $ronda->id, 'color' => 'verde', 'monto' => '5.25'];
         $this->como($jugadores[0])->postJson('/api/salas/ABC123/apuestas', $datos)->assertOk();
         $this->postJson('/api/salas/ABC123/apuestas', [...$datos, 'color' => 'rojo', 'monto' => '8'])->assertOk();
-        $this->como($jugadores[1])->postJson('/api/salas/ABC123/apuestas', $datos)->assertUnprocessable();
+        // El mismo jugador no repite color; una segunda persona sí puede; la tercera ya no.
+        $this->postJson('/api/salas/ABC123/apuestas', $datos)->assertJsonValidationErrors(['color' => 'Ya elegiste']);
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/apuestas', $datos)->assertOk();
+        $this->como($jugadores[2])->postJson('/api/salas/ABC123/apuestas', $datos)->assertJsonValidationErrors(['color' => '2 personas']);
         $this->assertSame(8675, $jugadores[0]->fresh()->saldo_centavos);
-        $this->assertSame(10000, $jugadores[1]->fresh()->saldo_centavos);
-        $this->assertDatabaseCount('apuestas', 2);
+        $this->assertSame(9475, $jugadores[1]->fresh()->saldo_centavos);
+        $this->assertSame(10000, $jugadores[2]->fresh()->saldo_centavos);
+        $this->assertDatabaseCount('apuestas', 3);
     }
 
     public function test_rechaza_montos_invalidos_saldo_insuficiente_y_colores_inexistentes(): void
@@ -165,9 +170,10 @@ class RuletaTest extends TestCase
         $this->travel(31)->seconds();
         $this->assertTrue($servicio->resolver($ronda));
         $ganadora = $ronda->apuestas()->where('premio_centavos', '>', 0)->sole();
-        $this->assertSame($ganadora->monto_centavos * 10, $ganadora->premio_centavos);
-        $this->assertSame(10000 - $ganadora->monto_centavos + $ganadora->premio_centavos, $ganadora->jugador->saldo_centavos);
-        $total = 10000 * count($colores) - (int) $ronda->apuestas()->sum('monto_centavos') + $ganadora->premio_centavos;
+        // Gana lo mismo que se le descontó: $5 normal, $10 plateado, $15 dorado; y recupera lo apostado.
+        $this->assertSame($ganadora->monto_centavos, $ganadora->premio_centavos);
+        $this->assertSame(10000 + $ganadora->premio_centavos, $ganadora->jugador->saldo_centavos);
+        $total = 10000 * count($colores) - (int) $ronda->apuestas()->sum('monto_centavos') + $ganadora->monto_centavos + $ganadora->premio_centavos;
         $this->assertSame($total, (int) Jugador::sum('saldo_centavos'));
         $this->assertFalse($servicio->resolver($ronda));
         $this->assertSame($total, (int) Jugador::sum('saldo_centavos'));
@@ -224,17 +230,19 @@ class RuletaTest extends TestCase
         [$sala, $jugadores] = $this->mesa();
         $servicio = app(RondaService::class);
         $ronda = $servicio->iniciar($sala, $jugadores[0]);
-        // 10 colores normales ($5 c/u) + plateado ($10) + dorado ($15) = $75.
-        foreach ($sala->ruleta()->colores() as $color) {
-            app(ApuestaService::class)->apostar($jugadores[0], $ronda->id, $color['id'], 500);
+        // Hasta 3 colores por persona: $5 verde + $10 plateado + $15 dorado = $30; el cuarto se rechaza.
+        foreach (['verde', 'plateado', 'dorado'] as $color) {
+            app(ApuestaService::class)->apostar($jugadores[0], $ronda->id, $color, 500);
         }
-        $this->assertSame(2500, $jugadores[0]->fresh()->saldo_centavos);
+        $this->como($jugadores[0])->postJson('/api/salas/ABC123/apuestas', ['ronda_id' => $ronda->id, 'color' => 'rojo', 'monto' => '5'])
+            ->assertJsonValidationErrors(['color' => 'hasta 3 colores']);
+        $this->assertSame(7000, $jugadores[0]->fresh()->saldo_centavos);
         $this->travel(31)->seconds();
         $this->assertTrue($servicio->resolver($ronda));
-        $ganadora = $ronda->apuestas()->where('premio_centavos', '>', 0)->sole();
-        $this->assertSame($ronda->fresh()->color_ganador, $ganadora->color);
-        $this->assertSame($ganadora->monto_centavos * 10, $ganadora->premio_centavos);
-        $final = 2500 + $ganadora->premio_centavos;
+        $ganadora = $ronda->apuestas()->where('premio_centavos', '>', 0)->first();
+        $acerto = in_array($ronda->fresh()->color_ganador, ['verde', 'plateado', 'dorado'], true);
+        $this->assertSame($acerto, $ganadora !== null);
+        $final = 7000 + ($ganadora ? $ganadora->monto_centavos * 2 : 0);
         $this->assertSame($final, $jugadores[0]->fresh()->saldo_centavos);
         $this->assertFalse($servicio->resolver($ronda));
         $this->assertSame($final, $jugadores[0]->fresh()->saldo_centavos);
@@ -314,9 +322,12 @@ class RuletaTest extends TestCase
         app(PresenciaService::class)->retirar($sala, $jugadores[1]);
         $this->como($jugadores[1]);
         $this->postJson('/api/salas/ABC123/volver')->assertUnprocessable()->assertJsonValidationErrors('saldo');
-        $this->postJson('/api/salas/ABC123/recargar', ['monto' => '12.34'])->assertOk();
+        $this->postJson('/api/salas/ABC123/recargar', ['monto' => '12.34'])->assertOk()->assertJsonPath('mensaje', fn ($m) => str_contains($m, 'aprobar'));
+        $this->assertSame(0, $jugadores[1]->fresh()->saldo_centavos);
+        $recarga = Recarga::where('jugador_id', $jugadores[1]->id)->sole();
+        $this->como($jugadores[0])->postJson("/api/salas/ABC123/recargas/{$recarga->id}/responder", ['aprobar' => true])->assertOk();
         $this->assertFalse($jugadores[1]->fresh()->activo);
-        $this->postJson('/api/salas/ABC123/volver')->assertOk();
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/volver')->assertOk();
         $this->assertTrue($jugadores[1]->fresh()->activo);
         $this->assertFalse($jugadores[1]->fresh()->expulsado);
         $this->assertSame(1234, $jugadores[1]->fresh()->saldo_centavos);
@@ -331,7 +342,9 @@ class RuletaTest extends TestCase
         app(PresenciaService::class)->retirar($sala, $jugadores[1]->fresh());
         $sala->jugadores()->create(['nombre' => 'Nueva plaza', 'saldo_centavos' => 1000, 'ultima_conexion' => now()]);
         $this->postJson('/api/salas/ABC123/recargar', ['monto' => '5'])->assertOk();
-        $this->postJson('/api/salas/ABC123/volver')->assertUnprocessable();
+        $recarga = Recarga::where('jugador_id', $jugadores[1]->id)->sole();
+        $this->como($jugadores[0])->postJson("/api/salas/ABC123/recargas/{$recarga->id}/responder", ['aprobar' => true])->assertOk();
+        $this->como($jugadores[1])->postJson('/api/salas/ABC123/volver')->assertUnprocessable();
         $this->assertFalse($jugadores[1]->fresh()->activo);
         $this->assertSame(10500, $jugadores[1]->fresh()->saldo_centavos);
     }
@@ -391,9 +404,10 @@ class RuletaTest extends TestCase
 
     public function test_excepcion_propia_deshace_la_transaccion_completa(): void
     {
-        [$sala, $jugadores] = $this->mesa();
+        [$sala, $jugadores] = $this->mesa(3);
         $ronda = app(RondaService::class)->iniciar($sala, $jugadores[0]);
         app(ApuestaService::class)->apostar($jugadores[0], $ronda->id, 'verde', 500);
+        app(ApuestaService::class)->apostar($jugadores[2], $ronda->id, 'verde', 500);
         try {
             app(ApuestaService::class)->apostar($jugadores[1], $ronda->id, 'verde', 700);
             $this->fail('Se esperaba ColorOcupadoException');
@@ -403,7 +417,7 @@ class RuletaTest extends TestCase
         }
         // Atomicidad: el rechazo no dejó el saldo descontado ni una apuesta a medias.
         $this->assertSame(10000, $jugadores[1]->fresh()->saldo_centavos);
-        $this->assertDatabaseCount('apuestas', 1);
+        $this->assertDatabaseCount('apuestas', 2);
     }
 
     public function test_excepcion_propia_responde_422_y_queda_en_el_log(): void

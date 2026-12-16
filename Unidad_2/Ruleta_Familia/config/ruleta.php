@@ -4,7 +4,6 @@ return [
     'minimo_centavos' => 500,
     'saldo_maximo_centavos' => 100_000_000,
     // Retorno total: incluye la apuesta original. Solo saldo simulado.
-    'multiplicador' => 10,
     'conexion_segundos' => 25,
     'ws_port' => (int) env('REVERB_PUBLIC_PORT', 8080),
     'colores' => [
@@ -25,6 +24,9 @@ return [
     // Casino: el plateado cobra y paga el doble; el dorado, el triple.
     'factores' => ['plateado' => 2, 'dorado' => 3],
     'max_por_color_penitencias' => 3,
+    // Casino: hasta 2 personas por color y hasta 3 colores por persona en cada ronda.
+    'max_por_color_casino' => 2,
+    'colores_por_jugador_casino' => 3,
     'capacidad_maxima' => 20,
     // Sugerencias para la ruleta de penitencias (el creador puede editarlas).
     'penitencias_sugeridas' => [

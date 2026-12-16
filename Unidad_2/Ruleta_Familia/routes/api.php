@@ -28,6 +28,8 @@ Route::middleware('auth:api')->group(function () {
         Route::post('/apuestas', [JuegoController::class, 'apostar']);
         Route::post('/apuestas/{apuesta}/cancelar', [JuegoController::class, 'cancelar'])->whereNumber('apuesta');
         Route::post('/recargar', [JuegoController::class, 'recargar']);
+        // Casino: el administrador aprueba o deniega las recargas pedidas por los jugadores.
+        Route::post('/recargas/{recarga}/responder', [JuegoController::class, 'responderRecarga'])->whereNumber('recarga');
         // Versión familiar: editar premios/penitencias, pase de venganza y penitencias cumplidas.
         Route::post('/configurar', [SalaController::class, 'configurar']);
         Route::post('/venganza', [JuegoController::class, 'venganza']);

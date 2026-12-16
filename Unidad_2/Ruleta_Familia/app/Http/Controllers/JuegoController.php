@@ -7,6 +7,7 @@ use App\Models\Sala;
 use App\Services\ApuestaService;
 use App\Services\PenitenciaService;
 use App\Services\PresenciaService;
+use App\Services\RecargaService;
 use App\Services\RondaService;
 use App\Services\SalaService;
 use Illuminate\Http\Request;
@@ -20,6 +21,7 @@ class JuegoController extends Controller
         private PresenciaService $presencia,
         private PenitenciaService $penitencias,
         private SalaService $salas,
+        private RecargaService $recargas,
     ) {}
 
     public function iniciar(Request $request, Sala $sala)
@@ -88,8 +90,17 @@ class JuegoController extends Controller
         $datos = $request->validate(['monto' => ['required', 'regex:/^\d{1,7}(\.\d{1,2})?$/']]);
         $partes = explode('.', $datos['monto']);
         $centavos = (int) $partes[0] * 100 + (int) str_pad($partes[1] ?? '', 2, '0');
-        $this->apuestas->recargar($this->jugador($request, $sala, false), $centavos);
+        $recarga = $this->recargas->solicitar($this->jugador($request, $sala, false), $centavos);
 
-        return response()->json(['mensaje' => 'Saldo simulado recargado.']);
+        return response()->json(['mensaje' => $recarga->estado === 'aprobada'
+            ? 'Saldo simulado recargado.' : 'Solicitud enviada. El administrador debe aprobar tu recarga.']);
+    }
+
+    public function responderRecarga(Request $request, Sala $sala, int $recarga)
+    {
+        $datos = $request->validate(['aprobar' => ['required', 'boolean']]);
+        $resultado = $this->recargas->responder($this->jugador($request, $sala), $recarga, $request->boolean('aprobar'));
+
+        return response()->json(['mensaje' => $datos['aprobar'] ? 'Recarga de '.$resultado->jugador->nombre.' aprobada.' : 'Recarga de '.$resultado->jugador->nombre.' denegada.']);
     }
 }
