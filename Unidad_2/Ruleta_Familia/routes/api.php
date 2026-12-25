@@ -6,8 +6,11 @@ use App\Http\Controllers\SalaController;
 use Illuminate\Support\Facades\Route;
 
 // Prefijo /api. Sin sesión ni CSRF: la identidad sale del JWT firmado.
-Route::post('/registro', [AuthController::class, 'registro']);
-Route::post('/login', [AuthController::class, 'login']);
+// El límite por minuto frena los intentos de adivinar contraseñas (ver AppServiceProvider).
+Route::middleware('throttle:acceso')->group(function () {
+    Route::post('/registro', [AuthController::class, 'registro']);
+    Route::post('/login', [AuthController::class, 'login']);
+});
 
 Route::middleware('auth:api')->group(function () {
     Route::get('/me', [AuthController::class, 'me']);
@@ -23,6 +26,11 @@ Route::middleware('auth:api')->group(function () {
         Route::post('/listo', [SalaController::class, 'listo']);
         Route::post('/volver', [SalaController::class, 'volver']);
         Route::post('/salir', [SalaController::class, 'salir']);
+        // Solo quien creó la sala puede eliminarla.
+        Route::post('/eliminar', [SalaController::class, 'eliminar']);
+        // Salas privadas: solicitudes para entrar.
+        Route::post('/solicitudes/{solicitud}/responder', [SalaController::class, 'responderSolicitud'])->whereNumber('solicitud');
+        Route::post('/solicitud/cancelar', [SalaController::class, 'cancelarSolicitud']);
         Route::post('/jugadores/{jugador}/quitar', [SalaController::class, 'quitar']);
         Route::post('/iniciar', [JuegoController::class, 'iniciar']);
         Route::post('/apuestas', [JuegoController::class, 'apostar']);

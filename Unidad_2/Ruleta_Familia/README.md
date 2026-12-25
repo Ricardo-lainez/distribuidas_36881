@@ -116,7 +116,15 @@ Rutas de la API:
 
 ## Salas públicas, privadas y recientes
 
-Al crear, selecciona la visibilidad. Las privadas no aparecen en el directorio público. Ambas conservan un código para unirse.
+Al crear, selecciona la visibilidad. Las privadas no aparecen en el directorio público. Ambas conservan un código para unirse, y el botón **Copiar invitación** da el enlace `/salas/CODIGO`: quien lo abre inicia sesión y llega al formulario con el código puesto.
+
+**Aprobación en salas privadas.** Unirse a una sala privada crea una solicitud (tabla `solicitudes_ingreso`, respuesta 202) y la persona ve «Esperando aprobación». El dueño o el administrador de turno ve **Quieren entrar** con *Aceptar* y *Rechazar*; al aceptar se crea el jugador en la misma transacción, si aún hay plaza. Quien ya fue aceptado puede volver sin pedir permiso otra vez. Rutas: `POST /api/salas/{codigo}/solicitudes/{id}/responder` y `POST /api/salas/{codigo}/solicitud/cancelar`.
+
+**Eliminar salas.** `salas.propietario_id` guarda quién creó la sala y no cambia aunque el rol de administrador pase a otro.
+- *Manual*: solo el dueño, desde la sala o desde «Mis salas recientes», y nunca con una ronda abierta (`POST /api/salas/{codigo}/eliminar`).
+- *Automática*: `ruleta:limpiar-salas` corre cada 5 minutos y borra las salas sin nadie conectado durante **3 horas** (`RULETA_DESUSO_HORAS`). Una sala con la página abierta cuenta como en uso.
+
+En ambos casos se borran jugadores, saldos, rondas y apuestas de esa sala en una sola transacción; las cuentas se conservan.
 
 La sección **Salas públicas** muestra salas con al menos un jugador presente, sin ronda activa y con plazas libres. El botón **Unirme** abre el formulario y completa el código; el jugador indica su saldo (su nombre es el de la cuenta). Se permite entrar por código también cuando hay una ronda activa, sujeto al espacio disponible.
 
@@ -147,14 +155,29 @@ Las acciones del juego no usan cookies ni CSRF: viajan con el JWT en la cabecera
 
 Las bibliotecas están compiladas localmente en `public/js/sala.js` e `public/js/inicio.js`. Después de instalar dependencias e imágenes puede jugarse por LAN sin Internet. Si cambias puertos, ajusta `APP_PORT` y `REVERB_PUBLIC_PORT` en `.env`, recrea los contenedores y utiliza el nuevo puerto web.
 
+## Publicar en Internet (gratis, sin tener la PC encendida)
+
+La aplicación va en **Render** (plan Free) y la base en **Neon** (plan Free). Streamlit no sirve aquí porque solo ejecuta Python. `render.yaml` (raíz del repositorio) describe el servicio y `Dockerfile.nube` crea un contenedor con la web, el WebSocket y el cierre de rondas en un solo puerto HTTPS.
+
+1. Sube los cambios a GitHub. Si el repositorio es de otra persona, haz un **Fork** a tu cuenta para poder conectarlo a Render.
+2. En [neon.com](https://neon.com) crea una cuenta y un proyecto en una región del este de EE. UU. En **Connect**, desactiva *Connection pooling* y copia la cadena `postgresql://…`.
+3. En [render.com](https://render.com) entra con GitHub → **New → Blueprint** → elige el repositorio. Pega la cadena de Neon en `DB_URL` y confirma. Las demás claves se generan solas.
+4. Al terminar, Render muestra la dirección `https://….onrender.com`: ese es el enlace para compartir.
+
+La base empieza vacía: cada persona crea su cuenta. No cargues ahí `UserSeeder`, porque sus contraseñas son públicas en este repositorio. No pongas la cadena de Neon en ningún archivo: contiene la contraseña.
+
+Límites del plan gratis: tras 15 minutos sin uso el servicio se duerme y la primera visita tarda cerca de un minuto. La bitácora `ruleta` se ve en **Logs** de Render, porque el disco es temporal.
+
 ## Código y consistencia
 
-`app/Services` tiene tres clases, cada una con una sola responsabilidad:
+`app/Services` tiene estas clases, cada una con una sola responsabilidad:
 
 - **ApuestaService**: registrar apuestas (límite de colores por persona y de personas por color) y cancelar con devolución antes del cierre.
 - **RecargaService**: pedir recargas y aprobarlas o denegarlas (solo el administrador), cada una en su transacción.
 - **RondaService**: iniciar y resolver rondas.
 - **PresenciaService**: plazas de la sala (inactividad, salida, expulsión, reingreso) y reasignación del administrador.
+- **IngresoService**: entrada de jugadores nuevos: directa en salas públicas y con solicitud aprobada en las privadas.
+- **EliminacionService**: borrado de salas por su dueño y por desuso.
 - **SalaService**: crear la sala con su administrador (transacción), unirse, identificar al participante a partir del token, marcar "listo", y la edición de premios/penitencias del administrador. Los controladores solo validan el formato de la petición y responden.
 
 Laravel crea los servicios desde su contenedor y los inyecta por constructor en los controladores y como parámetros en el comando `ruleta:resolver`; `RondaService` recibe `PresenciaService` de la misma forma. Nadie usa `new` para crear un servicio.
@@ -205,6 +228,6 @@ docker compose exec app php artisan ruleta:resolver
 
 ## Límites del prototipo
 
-La identidad es la cuenta del jugador (JWT). Las cuentas no verifican el correo ni permiten recuperar contraseñas, y el token en `localStorage` podría leerlo un script inyectado en la página (la interfaz no inserta HTML ajeno para evitarlo). Para producción se usaría HTTPS, que aquí no se configura por ser una LAN de clase.
+La identidad es la cuenta del jugador (JWT). Las cuentas no verifican el correo ni permiten recuperar contraseñas, y el token en `localStorage` podría leerlo un script inyectado en la página (la interfaz no inserta HTML ajeno para evitarlo). En la LAN de clase no hay HTTPS; al publicar en Render sí. El inicio de sesión admite 10 intentos por minuto para cada correo.
 
 La cuenta de auto check se ejecuta en el navegador: una pestaña suspendida puede retrasarla. El cierre y los montos siempre se validan en el servidor. La instalación tiene un único servidor físico; si se apaga, el juego se interrumpe hasta recuperarlo. La banca y las recargas son simuladas.

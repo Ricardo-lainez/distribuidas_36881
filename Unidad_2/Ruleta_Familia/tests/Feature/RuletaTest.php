@@ -28,7 +28,9 @@ class RuletaTest extends TestCase
     private function mesa(int $cantidad = 2): array
     {
         Event::fake([SalaActualizada::class]);
-        $sala = Sala::create(['codigo' => 'ABC123', 'capacidad' => $cantidad, 'duracion_segundos' => 30]);
+        // Hora fija: un ajuste del reloj de Docker no altera los plazos de la ronda.
+        $this->freezeTime();
+        $sala = Sala::create(['codigo' => 'ABC123', 'capacidad' => $cantidad, 'duracion_segundos' => 30, 'publica' => true]);
         $jugadores = collect();
         for ($i = 0; $i < $cantidad; $i++) {
             $usuario = User::factory()->create(['name' => 'Jugador '.$i, 'email' => "jugador{$i}@ruleta.test"]);

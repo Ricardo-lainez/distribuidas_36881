@@ -67,7 +67,10 @@ return [
 
         // Bitácora del juego: rondas, apuestas, rollbacks, plazas y reglas rechazadas.
         'ruleta' => [
-            'driver' => 'daily',
+            // En el hosting el disco es temporal: con "monolog" la bitácora sale por la consola del servicio.
+            'driver' => env('RULETA_LOG_DRIVER', 'daily'),
+            'handler' => StreamHandler::class,
+            'handler_with' => ['stream' => 'php://stderr'],
             'path' => storage_path(env('RULETA_LOG', 'logs/ruleta.log')),
             'level' => env('LOG_LEVEL', 'debug'),
             'days' => 14,

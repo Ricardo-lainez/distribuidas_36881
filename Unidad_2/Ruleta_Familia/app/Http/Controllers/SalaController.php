@@ -5,6 +5,9 @@ namespace App\Http\Controllers;
 use App\Models\Jugador;
 use App\Models\Recarga;
 use App\Models\Sala;
+use App\Models\SolicitudIngreso;
+use App\Services\EliminacionService;
+use App\Services\IngresoService;
 use App\Services\PresenciaService;
 use App\Services\SalaService;
 use App\Services\Tipos\RuletaPenitencias;
@@ -19,7 +22,12 @@ class SalaController extends Controller
 {
     // Laravel resuelve los servicios desde su contenedor (inversión de dependencias).
     // El controlador valida el formato de la petición y responde; las reglas viven en los servicios.
-    public function __construct(private SalaService $salas, private PresenciaService $presencia) {}
+    public function __construct(
+        private SalaService $salas,
+        private PresenciaService $presencia,
+        private IngresoService $ingresos,
+        private EliminacionService $eliminacion,
+    ) {}
 
     // Página pública: el directorio de salas no depende del usuario.
     public function inicio()
@@ -35,7 +43,8 @@ class SalaController extends Controller
     public function misSalas(): JsonResponse
     {
         $salas = Sala::whereHas('jugadores', fn ($q) => $q->where('user_id', auth('api')->id()))
-            ->latest('updated_at')->limit(12)->get(['codigo', 'publica', 'capacidad']);
+            ->latest('updated_at')->limit(12)->get()
+            ->map(fn (Sala $sala) => [...$sala->only(['codigo', 'publica', 'capacidad']), 'propia' => $sala->esDe(auth('api')->id())]);
 
         return response()->json(['salas' => $salas]);
     }
@@ -63,9 +72,13 @@ class SalaController extends Controller
         }
         $request->validate(['codigo' => ['required', 'alpha_num:ascii', 'size:6']]);
         $destino = $this->salas->buscar($request->input('codigo'));
-        $nuevo = $this->salas->unirse(auth('api')->user(), $destino, $this->centavos($request));
+        $resultado = $this->salas->unirse(auth('api')->user(), $destino, $this->centavos($request));
 
-        return response()->json(['codigo' => $destino->codigo, 'url' => route('sala', $destino->codigo)], $nuevo ? 201 : 200);
+        // 202: solicitud recibida, falta que el dueño la apruebe.
+        return response()->json(
+            ['codigo' => $destino->codigo, 'url' => route('sala', $destino->codigo), 'resultado' => $resultado],
+            [SalaService::NUEVO => 201, SalaService::REINGRESO => 200, SalaService::PENDIENTE => 202][$resultado],
+        );
     }
 
     // Solo la página; los datos llegan por /api con el token.
@@ -78,6 +91,11 @@ class SalaController extends Controller
     {
         $this->presencia->limpiarSala($sala);
         $sala->refresh();
+        // Quien espera la aprobación de una sala privada solo ve el estado de su solicitud.
+        $propia = SolicitudIngreso::where('sala_id', $sala->id)->where('user_id', auth('api')->id())->where('estado', '!=', 'aprobada')->first();
+        if ($propia) {
+            return response()->json(['solicitud' => $propia->estado, 'hay_administrador' => $sala->administrador_id !== null])->header('Cache-Control', 'no-store');
+        }
         $jugador = $this->participante($sala);
         $this->presencia->latido($jugador);
         $ronda = $sala->rondas()->latest('numero')->with('apuestas.jugador')->first();
@@ -85,6 +103,8 @@ class SalaController extends Controller
         $tipo = $sala->ruleta();
         $esAdmin = $sala->administrador_id === $jugador->id;
         $recargas = Recarga::where('sala_id', $sala->id)->with('jugador:id,nombre')->latest('id');
+        $solicitudes = $this->ingresos->puedeAutorizar($sala, $jugador)
+            ? SolicitudIngreso::where('sala_id', $sala->id)->where('estado', 'pendiente')->with('usuario:id,name')->oldest('updated_at')->get() : collect();
         $castigos = $sala->castigos()->with(['jugador:id,nombre', 'aplicadoPor:id,nombre', 'ronda:id,numero'])->latest('id')->limit(20)->get();
 
         return response()->json([
@@ -96,7 +116,7 @@ class SalaController extends Controller
                 'colores' => $tipo->colores(),
                 'saldo_igual' => $sala->saldo_inicial_centavos !== null, 'saldo_inicial_centavos' => $sala->saldo_inicial_centavos,
             ],
-            'yo' => ['id' => $jugador->id, 'nombre' => $jugador->nombre, 'saldo_centavos' => $jugador->saldo_centavos, 'listo' => $jugador->listo, 'administrador' => $sala->administrador_id === $jugador->id, 'activo' => $jugador->activo, 'expulsado' => $jugador->expulsado, 'pases_venganza' => $jugador->pases_venganza],
+            'yo' => ['id' => $jugador->id, 'nombre' => $jugador->nombre, 'saldo_centavos' => $jugador->saldo_centavos, 'listo' => $jugador->listo, 'administrador' => $sala->administrador_id === $jugador->id, 'propietario' => $sala->esDe($jugador->user_id), 'activo' => $jugador->activo, 'expulsado' => $jugador->expulsado, 'pases_venganza' => $jugador->pases_venganza],
             'jugadores' => $jugadores->map(fn ($item) => [
                 'id' => $item->id, 'nombre' => $item->nombre, 'listo' => $item->listo,
                 'conectado' => $item->ultima_conexion->gte(now()->subSeconds(config('ruleta.conexion_segundos'))),
@@ -120,6 +140,7 @@ class SalaController extends Controller
                 'id' => $r->id, 'jugador_id' => $r->jugador_id, 'nombre' => $r->jugador->nombre, 'centavos' => $r->centavos,
             ]) : [],
             'mi_recarga' => (clone $recargas)->where('jugador_id', $jugador->id)->first()?->only(['id', 'centavos', 'estado']),
+            'solicitudes' => $solicitudes->map(fn ($s) => ['id' => $s->id, 'nombre' => $s->usuario->name, 'centavos' => $s->saldo_centavos]),
             'castigos' => $castigos->map(fn ($castigo) => [
                 'id' => $castigo->id, 'jugador_id' => $castigo->jugador_id, 'nombre' => $castigo->jugador->nombre,
                 'texto' => $castigo->texto, 'origen' => $castigo->origen, 'estado' => $castigo->estado,
@@ -156,6 +177,32 @@ class SalaController extends Controller
         $this->presencia->retirar($sala, $jugador, $this->participante($sala));
 
         return response()->json(['mensaje' => 'Jugador retirado. Sus apuestas confirmadas conservan su resultado.']);
+    }
+
+    // Salas privadas: el dueño o el administrador acepta o rechaza a quien pidió entrar.
+    public function responderSolicitud(Request $request, Sala $sala, int $solicitud): JsonResponse
+    {
+        $request->validate(['aprobar' => ['required', 'boolean']]);
+        $aprobar = $request->boolean('aprobar');
+        $this->presencia->limpiarSala($sala);
+        $respuesta = $this->ingresos->responder($sala, $this->participante($sala), $solicitud, $aprobar);
+
+        return response()->json(['mensaje' => $respuesta->usuario->name.($aprobar ? ' ya puede jugar.' : ' no fue aceptado.')]);
+    }
+
+    public function cancelarSolicitud(Sala $sala): JsonResponse
+    {
+        $this->ingresos->cancelar($sala, auth('api')->user());
+
+        return response()->json(['mensaje' => 'Cancelaste tu solicitud.']);
+    }
+
+    // Borrado definitivo; solo quien creó la sala.
+    public function eliminar(Sala $sala): JsonResponse
+    {
+        $this->eliminacion->eliminarPorDueno($sala, auth('api')->user());
+
+        return response()->json(['mensaje' => 'Sala '.$sala->codigo.' eliminada.']);
     }
 
     // El administrador cambia premios o penitencias entre rondas.

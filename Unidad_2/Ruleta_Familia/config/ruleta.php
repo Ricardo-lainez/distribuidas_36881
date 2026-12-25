@@ -5,6 +5,8 @@ return [
     'saldo_maximo_centavos' => 100_000_000,
     // Retorno total: incluye la apuesta original. Solo saldo simulado.
     'conexion_segundos' => 25,
+    // Una sala sin nadie conectado durante estas horas se elimina sola.
+    'desuso_horas' => (int) env('RULETA_DESUSO_HORAS', 3),
     'ws_port' => (int) env('REVERB_PUBLIC_PORT', 8080),
     'colores' => [
         ['id' => 'verde', 'nombre' => 'Verde', 'hex' => '#22c55e'],

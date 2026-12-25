@@ -43,7 +43,9 @@ export async function api(ruta, datos) {
         throw new SesionVencida(body.message || 'Inicia sesión para continuar.');
     }
     if (!response.ok) {
-        throw new Error(Object.values(body.errors || {}).flat()[0] || body.message || body.error || 'No se pudo completar la operación.');
+        const error = new Error(Object.values(body.errors || {}).flat()[0] || body.message || body.error || 'No se pudo completar la operación.');
+        error.status = response.status;
+        throw error;
     }
     return body;
 }

@@ -111,7 +111,7 @@ function modoIngreso(esUnirse) {
     el('ingresar').textContent = esUnirse ? 'Entrar a la sala →' : 'Crear mi sala →';
     pintarFormulario();
     el('ingreso-ayuda').textContent = esUnirse
-        ? 'Si ya estuviste en esa sala, recuperas tu jugador y tu saldo.'
+        ? 'Si la sala es privada, su dueño debe aceptarte. Si ya estuviste en ella, recuperas tu jugador y tu saldo.'
         : 'Serás el administrador. Comparte el código y comienza cuando todos estén listos.';
 }
 
@@ -132,6 +132,20 @@ async function cargarRecientes() {
             abrir.href = `/salas/${encodeURIComponent(sala.codigo)}`;
             abrir.textContent = 'Abrir sala';
             tarjeta.append(codigo, datos, abrir);
+            // Solo quien creó la sala puede eliminarla.
+            if (sala.propia) {
+                const eliminar = document.createElement('button');
+                eliminar.type = 'button';
+                eliminar.className = 'button subtle danger';
+                eliminar.textContent = 'Eliminar';
+                eliminar.onclick = async () => {
+                    if (!confirm(`¿Eliminar la sala ${sala.codigo} para todos? Se borran los jugadores, saldos y resultados. No se puede deshacer.`)) return;
+                    eliminar.disabled = true;
+                    try { mensaje((await api(`salas/${sala.codigo}/eliminar`, {})).mensaje, false); } catch (error) { mensaje(error.message); }
+                    cargarRecientes();
+                };
+                tarjeta.append(eliminar);
+            }
             lista.append(tarjeta);
         }
         if (!salas.length) {

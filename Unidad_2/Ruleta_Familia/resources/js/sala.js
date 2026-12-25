@@ -46,15 +46,44 @@ async function peticion(ruta, datos) {
     }
 }
 
+let saliendo = false;
+function salirAlInicio(parametros) {
+    if (saliendo) return;
+    saliendo = true;
+    window.location.assign(`/?${new URLSearchParams(parametros)}`);
+}
+
+function pintarEspera() {
+    const {solicitud, hay_administrador: hay} = estado;
+    el('espera').hidden = !solicitud;
+    el('mesa').hidden = Boolean(solicitud);
+    el('salir').hidden = Boolean(solicitud);
+    if (!solicitud) return;
+    const denegada = solicitud === 'denegada';
+    el('fuera-sala').hidden = true;
+    el('espera-titulo').textContent = denegada ? 'No te dejaron entrar' : 'Esperando aprobación';
+    el('espera-texto').textContent = denegada ? 'El dueño rechazó tu solicitud. Si fue un error, puedes volver a pedir la entrada.'
+        : hay ? 'El dueño de la sala ya recibió tu solicitud. Entrarás automáticamente cuando te acepte.'
+            : 'Ahora no hay nadie en la sala. Tu solicitud quedó guardada para cuando vuelva el dueño.';
+    el('espera-cancelar').hidden = denegada;
+    el('espera-repetir').hidden = !denegada;
+}
+
 async function actualizar() {
+    if (saliendo) return;
     if (consultando) { repetir = true; return; }
     consultando = true;
     try {
         const inicio = Date.now();
         estado = await peticion('estado');
         desfase = Date.parse(estado.servidor_ahora) - (inicio + Date.now()) / 2;
-        pintar();
+        // Solicitud sin aprobar: solo se muestra la espera, sin datos de la mesa.
+        pintarEspera();
+        if (!estado.solicitud) pintar(); else estado = null;
     } catch (error) {
+        if (error.status === 404) { salirAlInicio({aviso: error.message}); return; }
+        // Quien abre la invitación sin ser jugador va al formulario con el código ya puesto.
+        if (error.status === 403) { salirAlInicio({codigo: config.codigo}); return; }
         aviso(error.name === 'TimeoutError' || error.name === 'TypeError' ? 'No podemos conectar con el servidor. Intentando recuperar la conexión…' : error.message, true);
     } finally {
         consultando = false;
@@ -110,7 +139,9 @@ function mostrarResultado(ronda, conAnimacion) {
 
 function pintar() {
     const {yo, jugadores, ronda, sala} = estado;
-    pintarRueda(); pintarTipo();
+    pintarRueda(); pintarTipo(); pintarSolicitudes();
+    el('eliminar').hidden = !yo.propietario;
+    el('eliminar').disabled = ocupado || ronda?.estado === 'apostando';
     el('fuera-sala').hidden = yo.activo;
     el('motivo-salida').textContent = `${yo.expulsado ? 'El administrador te retiró de la sala.' : 'Ya no ocupas una plaza.'} ${yo.expulsado ? 'No puedes volver a entrar a esta sala.' : sinSaldo() ? 'Recarga al menos $5 para poder volver.' : 'Puedes volver a entrar si hay una plaza libre.'}`;
     el('volver').hidden = yo.expulsado;
@@ -186,6 +217,27 @@ function pintar() {
     pintarAcciones(); reloj();
 }
 
+// Fila "texto + dos botones" para aprobar o denegar (recargas y solicitudes de entrada).
+function filaDecision(texto, ruta, si, no) {
+    const item = document.createElement('li');
+    const etiqueta = document.createElement('span'); etiqueta.textContent = texto;
+    const botones = document.createElement('span'); botones.className = 'player-actions';
+    for (const [nombre, clase, aprobar] of [[si, 'primary', true], [no, 'subtle', false]]) {
+        const boton = document.createElement('button'); boton.type = 'button'; boton.className = `button ${clase}`; boton.textContent = nombre; boton.disabled = ocupado;
+        boton.onclick = () => accion(ruta, {aprobar});
+        botones.append(boton);
+    }
+    item.append(etiqueta, botones); return item;
+}
+
+// Salas privadas: el dueño o el administrador decide quién entra.
+function pintarSolicitudes() {
+    const lista = estado.solicitudes || [];
+    el('solicitudes-panel').hidden = !lista.length;
+    el('solicitudes-lista').replaceChildren(...lista.map((s) => filaDecision(
+        `${s.nombre}${conDinero() ? ` · empieza con ${dinero(s.centavos)}` : ''}`, `solicitudes/${s.id}/responder`, 'Aceptar', 'Rechazar')));
+}
+
 // Casino: el administrador aprueba o deniega las recargas; cada jugador ve el estado de la suya.
 function pintarRecargas() {
     const {yo, recargas = [], mi_recarga: mia} = estado;
@@ -196,16 +248,7 @@ function pintarRecargas() {
         el('recarga-estado').classList.toggle('error', mia.estado === 'denegada');
     }
     el('recargas-admin').hidden = !yo.administrador || !recargas.length;
-    el('recargas-lista').replaceChildren(...recargas.map((r) => {
-        const item = document.createElement('li');
-        const texto = document.createElement('span'); texto.textContent = `${r.nombre} pide ${dinero(r.centavos)}`;
-        const aprobar = document.createElement('button'); aprobar.type = 'button'; aprobar.className = 'button primary'; aprobar.textContent = 'Aprobar'; aprobar.disabled = ocupado;
-        aprobar.onclick = () => accion(`recargas/${r.id}/responder`, {aprobar: true});
-        const denegar = document.createElement('button'); denegar.type = 'button'; denegar.className = 'button subtle'; denegar.textContent = 'Denegar'; denegar.disabled = ocupado;
-        denegar.onclick = () => accion(`recargas/${r.id}/responder`, {aprobar: false});
-        const botones = document.createElement('span'); botones.className = 'player-actions'; botones.append(aprobar, denegar);
-        item.append(texto, botones); return item;
-    }));
+    el('recargas-lista').replaceChildren(...recargas.map((r) => filaDecision(`${r.nombre} pide ${dinero(r.centavos)}`, `recargas/${r.id}/responder`, 'Aprobar', 'Denegar')));
 }
 
 function pintarColores() {
@@ -421,9 +464,20 @@ el('guardar-textos').onclick = () => {
     editando = false; accion('configurar', {textos});
 };
 el('editar-textos').oninput = () => { editando = true; };
+el('eliminar').onclick = async () => {
+    if (!confirm('¿Eliminar esta sala para todos? Se borran los jugadores, saldos y resultados. No se puede deshacer.')) return;
+    try { await peticion('eliminar', {}); salirAlInicio({aviso: `Eliminaste la sala ${config.codigo}.`}); }
+    catch (error) { aviso(error.message, true); actualizar(); }
+};
+el('espera-cancelar').onclick = async () => {
+    try { await peticion('solicitud/cancelar', {}); salirAlInicio({aviso: 'Cancelaste tu solicitud.'}); }
+    catch (error) { aviso(error.message, true); actualizar(); }
+};
+el('espera-repetir').onclick = () => salirAlInicio({codigo: config.codigo});
 el('copiar').onclick = async () => {
-    try { await navigator.clipboard.writeText(config.codigo); aviso('Código copiado: ' + config.codigo); }
-    catch { aviso('Comparte este código: ' + config.codigo); }
+    const enlace = `${window.location.origin}/salas/${config.codigo}`;
+    try { await navigator.clipboard.writeText(enlace); aviso(`Invitación copiada: ${enlace}`); }
+    catch { aviso(`Comparte este enlace: ${enlace} (código ${config.codigo})`); }
 };
 const echo = new Echo({broadcaster: 'reverb', key: config.key, wsHost: window.location.hostname, wsPort: config.wsPort, wssPort: config.wsPort, forceTLS: window.location.protocol === 'https:', enabledTransports: ['ws', 'wss']});
 echo.channel(`sala.${config.codigo}`).listen('SalaActualizada', () => actualizar());

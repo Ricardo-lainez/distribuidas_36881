@@ -1,0 +1,14 @@
+# Imagen para publicar la ruleta en Internet (Render u otro hosting con Docker).
+# Un solo contenedor y un solo puerto: web, WebSocket (Reverb) y cierre de rondas.
+FROM dunglas/frankenphp:1-php8.4
+RUN install-php-extensions pdo_pgsql intl zip pcntl opcache
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+WORKDIR /app
+ENV COMPOSER_ALLOW_SUPERUSER=1
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-scripts --no-autoloader --no-interaction --prefer-dist
+COPY . .
+RUN mkdir -p storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
+    && composer dump-autoload --no-dev --optimize \
+    && sed -i 's/\r$//' docker/nube.sh docker/Caddyfile
+CMD ["bash", "docker/nube.sh"]

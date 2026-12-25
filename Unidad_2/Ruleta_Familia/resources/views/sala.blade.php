@@ -1,11 +1,13 @@
 @extends('layout')
 @section('title', 'Sala '.$sala->codigo.' · Ruleta Familiar')
 @section('content')
-<div class="room-header"><div><p class="eyebrow" id="tipo-nombre">TU MESA ESTÁ LISTA</p><h1>Sala <span>{{ $sala->codigo }}</span></h1></div><div class="room-meta"><button id="copiar" class="button subtle" type="button">Copiar código</button><span id="conexion" class="connection" role="status">Conectando…</span></div></div>
+<div class="room-header"><div><p class="eyebrow" id="tipo-nombre">TU MESA ESTÁ LISTA</p><h1>Sala <span>{{ $sala->codigo }}</span></h1></div><div class="room-meta"><button id="copiar" class="button subtle" type="button">Copiar invitación</button><span id="conexion" class="connection" role="status">Conectando…</span></div></div>
 <div id="aviso" class="notice" role="status" hidden></div>
-<div class="room-toolbar"><a class="button subtle" href="{{ route('inicio') }}">Salas públicas y recientes</a><button class="button subtle" id="salir" type="button">Salir de la sala</button></div>
+<div class="room-toolbar"><a class="button subtle" href="{{ route('inicio') }}">Salas públicas y recientes</a><button class="button subtle" id="salir" type="button">Salir de la sala</button><button class="button subtle danger" id="eliminar" type="button" hidden>Eliminar sala</button></div>
+<section id="espera" class="card waiting-card" hidden><span class="eyebrow">SALA PRIVADA</span><h2 id="espera-titulo">Esperando aprobación</h2><p id="espera-texto" class="muted" role="status"></p><button id="espera-cancelar" class="button subtle" type="button">Cancelar solicitud</button><button id="espera-repetir" class="button primary" type="button" hidden>Pedir de nuevo</button></section>
 <section id="fuera-sala" class="notice" hidden><p id="motivo-salida"></p><button id="volver" class="button primary" type="button">Volver a entrar</button><p class="small">Tu saldo y las apuestas ya confirmadas se conservan. Reingreso sujeto a plazas disponibles.</p></section>
-<div class="game-grid">
+<section id="solicitudes-panel" class="card requests" aria-live="polite" hidden><h2>Quieren entrar</h2><ul id="solicitudes-lista" class="recharge-list"></ul></section>
+<div class="game-grid" id="mesa">
     <section class="card wheel-panel">
         <div class="panel-top"><span id="fase" class="eyebrow">SALA DE ESPERA</span><span id="numero-ronda" class="muted small">Esperando jugadores</span></div>
         <div class="wheel-wrap"><div class="wheel-pointer" aria-hidden="true"></div><div id="ruleta" class="wheel" role="img" aria-label="Ruleta de colores con igual probabilidad"><div class="wheel-hub">R<span>FAMILIA</span></div></div></div>

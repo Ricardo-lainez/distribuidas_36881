@@ -15,3 +15,6 @@
 .recharge-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 #recargas-admin h3 { margin: 16px 0 0; }
 #recarga-estado.error { color: var(--danger, #c0392b); }
+.danger { color: #ffb4a8; border-color: #9d5550; }
+.waiting-card { max-width: 520px; margin: 40px auto; text-align: center; display: grid; gap: 14px; justify-items: center; }
+.requests { border-color: var(--accent); padding: 18px 22px; margin-bottom: 20px; }

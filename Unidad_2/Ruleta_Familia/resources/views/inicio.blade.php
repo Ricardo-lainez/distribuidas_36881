@@ -59,7 +59,7 @@
                     <div><label for="capacidad">Máximo de jugadores</label><select id="capacidad">@for($i = 2; $i <= config('ruleta.capacidad_maxima'); $i++)<option value="{{ $i }}" @selected($i === 4)>{{ $i }} jugadores</option>@endfor</select></div>
                     <div><label for="duracion">Tiempo de apuestas</label><select id="duracion">@foreach([15,30,45,60] as $segundos)<option value="{{ $segundos }}" @selected($segundos === 30)>{{ $segundos }} segundos</option>@endforeach</select></div>
                 </div>
-                <div id="visibilidad"><label for="publica">Visibilidad de la sala</label><select id="publica"><option value="0">Privada · solo con código</option><option value="1">Pública · visible para todos</option></select><p class="small muted">Se puede empezar desde dos jugadores; la capacidad es el máximo.</p></div>
+                <div id="visibilidad"><label for="publica">Visibilidad de la sala</label><select id="publica"><option value="0">Privada · con código y tu aprobación</option><option value="1">Pública · visible para todos</option></select><p class="small muted">En la privada apruebas a cada persona antes de que entre. Se puede empezar desde dos jugadores. La sala se elimina sola tras {{ config('ruleta.desuso_horas') }} horas sin nadie conectado.</p></div>
                 <div id="unirse-opciones" hidden><label for="codigo">Código de sala</label><input id="codigo" minlength="6" maxlength="6" placeholder="Ej. AB12CD" autocomplete="off"></div>
                 <button class="button primary full" id="ingresar" type="submit">Crear mi sala <span>→</span></button>
                 <p id="ingreso-ayuda" class="small muted">Serás el administrador. Comparte el código y comienza cuando todos estén listos.</p>

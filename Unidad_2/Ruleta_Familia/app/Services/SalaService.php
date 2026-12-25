@@ -4,9 +4,7 @@ namespace App\Services;
 
 use App\Events\SalaActualizada;
 use App\Exceptions\AccesoDenegadoException;
-use App\Exceptions\NombreRepetidoException;
 use App\Exceptions\RondaEnCursoException;
-use App\Exceptions\SalaLlenaException;
 use App\Exceptions\SalaNoEncontradaException;
 use App\Exceptions\SaldoInicialInvalidoException;
 use App\Exceptions\SaldoInsuficienteException;
@@ -24,7 +22,14 @@ use Illuminate\Support\Str;
  */
 class SalaService
 {
-    public function __construct(private PresenciaService $presencia) {}
+    // Resultados posibles de unirse a una sala.
+    public const NUEVO = 'nuevo';
+
+    public const REINGRESO = 'reingreso';
+
+    public const PENDIENTE = 'pendiente';
+
+    public function __construct(private PresenciaService $presencia, private IngresoService $ingresos) {}
 
     // Crea la sala y su administrador juntos: o se guardan los dos o ninguno (ACID).
     public function crear(User $usuario, array $opciones, ?int $centavos): Sala
@@ -39,7 +44,7 @@ class SalaService
             do {
                 $codigo = Str::upper(Str::random(6));
             } while (Sala::where('codigo', $codigo)->exists());
-            $sala = Sala::create(['codigo' => $codigo, ...$opciones]);
+            $sala = Sala::create(['codigo' => $codigo, 'propietario_id' => $usuario->id, ...$opciones]);
             $jugador = $sala->jugadores()->create([
                 'user_id' => $usuario->id, 'nombre' => $usuario->name,
                 'saldo_centavos' => $centavos, 'ultima_conexion' => now(),
@@ -59,10 +64,11 @@ class SalaService
     }
 
     /**
-     * Une al usuario a la sala. Devuelve true si es un jugador nuevo y false
-     * si recuperó su jugador anterior (con su saldo y su estado).
+     * Une al usuario a la sala: NUEVO si ocupó una plaza, REINGRESO si recuperó
+     * su jugador anterior (con su saldo) o PENDIENTE si la sala es privada y
+     * falta que el dueño apruebe su entrada.
      */
-    public function unirse(User $usuario, Sala $destino, ?int $centavos): bool
+    public function unirse(User $usuario, Sala $destino, ?int $centavos): string
     {
         $anterior = $destino->jugadores()->where('user_id', $usuario->id)->first();
         if ($anterior) {
@@ -70,32 +76,21 @@ class SalaService
                 $this->presencia->reincorporar($destino, $anterior);
             }
 
-            return false;
+            return self::REINGRESO;
         }
 
         // Sin dinero: 0. Saldo igual: el que fijó el creador. Si no, el que escribe cada jugador.
         $centavos = ! $destino->ruleta()->usaDinero() ? 0 : ($destino->saldo_inicial_centavos ?? $this->saldoInicial($centavos));
         $this->presencia->limpiarSala($destino);
-        DB::transaction(function () use ($destino, $usuario, $centavos) {
-            $sala = Sala::whereKey($destino->id)->lockForUpdate()->firstOrFail();
-            if ($sala->jugadores()->where('activo', true)->count() >= $sala->capacidad) {
-                throw new SalaLlenaException('La sala está completa.', 'codigo');
-            }
-            if ($sala->jugadores()->whereRaw('LOWER(nombre) = ?', [mb_strtolower($usuario->name)])->exists()) {
-                throw new NombreRepetidoException;
-            }
-            $jugador = $sala->jugadores()->create([
-                'user_id' => $usuario->id, 'nombre' => $usuario->name,
-                'saldo_centavos' => $centavos, 'ultima_conexion' => now(),
-            ]);
-            if (! $sala->administrador_id) {
-                $sala->update(['administrador_id' => $jugador->id]);
-            }
-        }, 3);
-        Log::channel('ruleta')->info('Jugador se unió', ['sala' => $destino->codigo, 'usuario' => $usuario->id]);
-        SalaActualizada::notificar($destino->codigo);
+        // Privada: el jugador se crea recién cuando el dueño lo aprueba.
+        if (! $destino->publica && ! $destino->esDe($usuario->id)) {
+            $this->ingresos->solicitar($destino, $usuario, $centavos);
 
-        return true;
+            return self::PENDIENTE;
+        }
+        $this->ingresos->entrar($destino, $usuario, $centavos);
+
+        return self::NUEVO;
     }
 
     // La identidad sale del token (claim "sub"), nunca de datos enviados por el cliente.

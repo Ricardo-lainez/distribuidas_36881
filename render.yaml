@@ -1,0 +1,41 @@
+# Publica Ruleta Familiar en Render (plan gratis). La base va en Neon (gratis):
+# al crear el Blueprint, Render pide DB_URL y ahí se pega la conexión de Neon.
+services:
+  - type: web
+    name: ruleta-familiar
+    runtime: docker
+    plan: free
+    region: virginia
+    rootDir: Unidad_2/Ruleta_Familia
+    dockerfilePath: ./Dockerfile.nube
+    healthCheckPath: /up
+    envVars:
+      - key: DB_URL
+        sync: false
+      - key: APP_KEY
+        generateValue: true
+      - key: JWT_SECRET
+        generateValue: true
+      - key: REVERB_APP_SECRET
+        generateValue: true
+      # Clave pública del WebSocket: viaja en la URL, por eso no lleva símbolos.
+      - { key: REVERB_APP_KEY, value: ruleta-familiar }
+      - { key: REVERB_APP_ID, value: ruleta }
+      - { key: REVERB_HOST, value: 127.0.0.1 }
+      - { key: REVERB_PORT, value: "8080" }
+      - { key: REVERB_SCHEME, value: http }
+      - { key: REVERB_PUBLIC_PORT, value: "443" }
+      - { key: BROADCAST_CONNECTION, value: reverb }
+      - { key: APP_NAME, value: Ruleta Familiar }
+      - { key: APP_ENV, value: production }
+      - { key: APP_DEBUG, value: "false" }
+      - { key: APP_LOCALE, value: es }
+      - { key: APP_FALLBACK_LOCALE, value: es }
+      - { key: DB_CONNECTION, value: pgsql }
+      - { key: CACHE_STORE, value: database }
+      - { key: SESSION_DRIVER, value: file }
+      - { key: QUEUE_CONNECTION, value: sync }
+      - { key: JWT_TTL, value: "240" }
+      - { key: LOG_CHANNEL, value: stderr }
+      - { key: RULETA_LOG_DRIVER, value: monolog }
+      - { key: LOG_LEVEL, value: info }

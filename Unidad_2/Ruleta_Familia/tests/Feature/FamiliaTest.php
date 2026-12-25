@@ -32,6 +32,8 @@ class FamiliaTest extends TestCase
     private function mesa(string $tipo, int $cantidad = 2, ?array $textos = null): array
     {
         Event::fake([SalaActualizada::class]);
+        // Hora fija: un ajuste del reloj de Docker no altera los plazos de la ronda.
+        $this->freezeTime();
         $sala = Sala::create(['codigo' => 'FAM123', 'capacidad' => 10, 'duracion_segundos' => 30, 'tipo' => $tipo, 'textos' => $textos]);
         $jugadores = collect();
         for ($i = 0; $i < $cantidad; $i++) {
@@ -133,7 +135,7 @@ class FamiliaTest extends TestCase
     public function test_casino_con_saldo_igual_todos_empiezan_con_el_saldo_del_creador(): void
     {
         [$ana, $luis, $beto] = [User::factory()->create(['name' => 'Ana']), User::factory()->create(['name' => 'Luis']), User::factory()->create(['name' => 'Beto'])];
-        $base = ['tipo' => 'casino', 'capacidad' => 4, 'duracion_segundos' => 30];
+        $base = ['tipo' => 'casino', 'publica' => true, 'capacidad' => 4, 'duracion_segundos' => 30];
         $igual = $this->como($ana)->postJson('/api/salas', [...$base, 'saldo_igual' => true, 'monto' => '50'])->assertCreated()->json('codigo');
         // Luis no escribe saldo y Beto intenta poner otro: los dos reciben los $50 del creador.
         $this->como($luis)->postJson('/api/salas/unirse', ['codigo' => $igual])->assertCreated();
@@ -162,7 +164,8 @@ class FamiliaTest extends TestCase
         $this->assertSame('premios', $sala->tipo);
         $this->assertSame(0, $sala->jugadores()->first()->saldo_centavos);
         $this->assertSame(self::PREMIOS, array_column($sala->ruleta()->colores(), 'texto'));
-        $this->como(User::factory()->create())->postJson('/api/salas/unirse', ['codigo' => $codigo])->assertCreated();
+        // Es privada (visibilidad por defecto): queda esperando la aprobación del dueño.
+        $this->como(User::factory()->create())->postJson('/api/salas/unirse', ['codigo' => $codigo])->assertStatus(202);
     }
 
     public function test_premios_un_color_por_jugador_un_dueno_por_color_y_un_solo_ganador(): void
